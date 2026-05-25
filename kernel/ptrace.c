@@ -31,7 +31,6 @@
 #include <linux/cn_proc.h>
 #include <linux/compat.h>
 #include <linux/sched/signal.h>
-#include <linux/task_integrity.h>
 
 #include <asm/syscall.h>	/* for syscall_get_* */
 
