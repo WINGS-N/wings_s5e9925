@@ -5,9 +5,6 @@
  */
 
 #include <linux/user_namespace.h>
-#ifdef CONFIG_KDP_CRED
-#include <linux/kdp.h>
-#endif
 
 #include "smb_common.h"
 #include "smb1pdu.h"
@@ -835,10 +832,6 @@ void ksmbd_revert_fsids(struct ksmbd_work *work)
 	WARN_ON(!work->saved_cred);
 
 	cred = current_cred();
-#ifdef CONFIG_KDP_CRED
-	if (is_kdp_protect_addr((unsigned long)cred))
-		cred = (const struct cred *)(GET_ROCRED_RCU(cred)->reflected_cred);
-#endif
 	revert_creds(work->saved_cred);
 	put_cred(cred);
 	work->saved_cred = NULL;
