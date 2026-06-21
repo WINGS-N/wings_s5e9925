@@ -238,11 +238,7 @@ source "drivers/bts/Kconfig"
 
 source "drivers/most/Kconfig"
 
-source "drivers/gud/Kconfig"
-
 source "drivers/vision/Kconfig"
-
-source "drivers/vision3/Kconfig"
 
 source "drivers/spu_verify/Kconfig"
 

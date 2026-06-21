@@ -189,14 +189,12 @@ obj-$(CONFIG_GNSS)		+= gnss/
 obj-$(CONFIG_INTERCONNECT)	+= interconnect/
 obj-$(CONFIG_COUNTER)		+= counter/
 obj-$(CONFIG_MOST)		+= most/
-obj-$(CONFIG_TRUSTONIC_TEE)	+= gud/
 
 # Bus Traffic Shaper
 obj-$(CONFIG_EXYNOS_BTS)        += bts/
 
 # vision drivers
 obj-${CONFIG_VISION_SUPPORT}	+= vision/
-obj-${CONFIG_VISION_SUPPORT3}	+= vision3/
 
 # SPU signature verify
 obj-$(CONFIG_SPU_VERIFY)        += spu_verify/
