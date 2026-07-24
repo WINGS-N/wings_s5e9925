@@ -3594,26 +3594,37 @@
 			i2c-scl-hz = <0x61a80>;
 
 			cs40l26a@40 {
-				reg = <0x40>;
 				#sound-dai-cells = <0x01>;
 				compatible = "cirrus,cs40l26a";
+				reg = <0x40 0x00 0x10>;
 				pinctrl-names = "default";
-				pinctrl-0 = <0x5e 0x5f>;
-				irq-gpio = <0xffffffff 0x58 0x00>;
-				reset-gpios = <0xffffffff 0x91 0x00>;
+				pinctrl-0 = <0x4e 0x4f>;
+				irq-gpio = <0xffffffff 0x02 0x00>;
+				reset-gpios = <0xffffffff 0x00 0x00>;
 				cirrus,fw-defer;
-				cirrus,pm-active-timeout-ms = <0x00>;
-				cirrus,no-wait-ram-indices = <0x0a 0x29 0x32 0x3c 0x3d>;
-				cirrus,asp-gain-scale-pct = <0x47>;
-				samsung,f0-tracking;
-				samsung,f0-tracking-offset = <0x00>;
-				cirrus,dbc-enable;
-				cirrus,dbc-env-rel-coef = <0x7fb43c>;
-				cirrus,dbc-rise-headroom = <0xb7278>;
-				cirrus,dbc-fall-headroom = <0xb7278>;
-				cirrus,dbc-tx-lvl-thresh-fs = <0x1c09c0>;
-				cirrus,dbc-tx-lvl-hold-off-ms = <0x00>;
-				phandle = <0x1d0>;
+				cirrus,pm-timer-timeout-ticks4 = <0x00>;
+				cirrus,asp-gain-scale-pct = <0x3a>;
+				samsung,high_temp_ref = <0x30>;
+				samsung,high_temp_percent = <0x41>;
+				phandle = <0x71>;
+
+				svc-le1 {
+					cirrus,min = <0x29f>;
+					cirrus,max = <0x5e5>;
+					cirrus,index = <0x01>;
+				};
+
+				svc-le2 {
+					cirrus,min = <0x5e6>;
+					cirrus,max = <0x92c>;
+					cirrus,index = <0x02>;
+				};
+
+				svc-le3 {
+					cirrus,min = <0x92d>;
+					cirrus,max = <0xd1c>;
+					cirrus,index = <0x03>;
+				};
 			};
 		};
 	};
