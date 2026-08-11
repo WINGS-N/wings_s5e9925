@@ -362,7 +362,8 @@ static void dbg_snapshot_task(int cpu, struct task_struct *task)
 
 static void dbg_snapshot_sched_switch(void *ignore, bool preempt,
 				      struct task_struct *prev,
-				      struct task_struct *next)
+				      struct task_struct *next,
+				      unsigned int prev_state)
 {
 	dbg_snapshot_task(raw_smp_processor_id(), next);
 }
@@ -494,6 +495,7 @@ __maybe_unused static void dbg_snapshot_reg(unsigned char io_type,
 
 __maybe_unused static void dbg_snapshot_reg_write(void *ignore,
 						unsigned long fn,
+						unsigned long fn0,
 						u64 val, u8 width,
 						volatile void __iomem *addr)
 {
@@ -501,14 +503,16 @@ __maybe_unused static void dbg_snapshot_reg_write(void *ignore,
 }
 
 __maybe_unused static void dbg_snapshot_reg_read(void *ignore,
-					unsigned long fn, u8 width,
+					unsigned long fn, unsigned long fn0,
+					u8 width,
 					const volatile void __iomem *addr)
 {
 	dbg_snapshot_reg('r', width, 0, (void *)addr, fn);
 }
 
 __maybe_unused static void dbg_snapshot_reg_post_read(void *ignore,
-					unsigned long fn, u64 val, u8 width,
+					unsigned long fn, unsigned long fn0,
+					u64 val, u8 width,
 					const volatile void __iomem *addr)
 {
 	dbg_snapshot_reg('R', width, val, (void *)addr, fn);
