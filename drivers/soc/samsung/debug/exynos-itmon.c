@@ -1969,7 +1969,7 @@ static ssize_t timeout_val_show(struct device *dev,
 		for_each_set_bit(bit, &vec, group->nodesize) {
 			if (node[bit].type == S_NODE && node[bit].tmout_enabled) {
 				n += scnprintf(buf + n, PAGE_SIZE - n,
-					"%-12s : 0x%08X, timeout : 0x%x\n",
+					"%-12s : 0x%08llX, timeout : 0x%x\n",
 					node[bit].name, node[bit].phy_regs,
 					readl_relaxed(node[bit].regs + offset + REG_TMOUT_INIT_VAL));
 			}
@@ -2041,7 +2041,7 @@ static ssize_t timeout_freeze_show(struct device *dev,
 		for_each_set_bit(bit, &vec, group->nodesize) {
 			if (node[bit].type == S_NODE && node[bit].tmout_enabled) {
 				n += scnprintf(buf + n, PAGE_SIZE - n,
-					"%-12s : 0x%08X, timeout_freeze : %x\n",
+					"%-12s : 0x%08llX, timeout_freeze : %x\n",
 					node[bit].name, node[bit].phy_regs,
 					readl_relaxed(node[bit].regs + offset + REG_TMOUT_FRZ_EN));
 			}
