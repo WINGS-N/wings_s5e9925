@@ -123,7 +123,7 @@ static void exynos_ssp_print_user_list(struct device *dev)
 			"Path",
 			ptr->path);
 
-		ssp_info(dev, "%2u:\t%8s:\t%8u\t%8u\t%16u\t%16u\n",
+		ssp_info(dev, "%2u:\t%8s:\t%8lu\t%8lu\t%16lu\t%16lu\n",
 			i,
 			"Success",
 			ptr->init_count,
@@ -131,7 +131,7 @@ static void exynos_ssp_print_user_list(struct device *dev)
 			ptr->init_time,
 			ptr->exit_time);
 
-		ssp_info(dev, "%2u:\t%8s:\t%8u\t%8u\t%16u\t%16u\n",
+		ssp_info(dev, "%2u:\t%8s:\t%8lu\t%8lu\t%16lu\t%16lu\n",
 			i,
 			"Fail",
 			ptr->init_fail_count,
@@ -372,7 +372,7 @@ static int exynos_ssp_boot_init(struct device *dev)
 	if (ret != SSP_RET_OK)
 		ssp_err(dev, "%s: fail to boot at ldfw. ret = 0x%x\n", __func__, ret);
 	else
-		ssp_info(dev, "ssp boot done: %d\n", count);
+		ssp_info(dev, "ssp boot done: %llu\n", count);
 
 	return ret;
 }
@@ -413,7 +413,7 @@ static int exynos_ssp_boot_check(struct device *dev)
 	if (ret != SSP_RET_OK)
 		ssp_err(dev, "%s: fail to boot check at ldfw. ret = 0x%x\n", __func__, ret);
 	else
-		ssp_info(dev, "ssp boot check done: %d\n", count);
+		ssp_info(dev, "ssp boot check done: %llu\n", count);
 
 	return ret;
 }

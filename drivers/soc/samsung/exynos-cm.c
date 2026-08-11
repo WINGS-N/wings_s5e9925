@@ -300,16 +300,16 @@ static void exynos_cm_print_debug_arbiter_state(uint64_t state)
 {
 	switch (state) {
 	case ARBITER_ST_IDLE:
-		pr_info("  - APBITER State: 0x%x (SEMA Disable state)", state);
+		pr_info("  - APBITER State: 0x%llx (SEMA Disable state)", state);
 		break;
 	case ARBITER_ST_INIT:
-		pr_info("  - APBITER State: 0x%x (Init Value)", state);
+		pr_info("  - APBITER State: 0x%llx (Init Value)", state);
 		break;
 	case ARBITER_ST_CHECK:
-		pr_info("  - APBITER State: 0x%x (Check PERMISSION)", state);
+		pr_info("  - APBITER State: 0x%llx (Check PERMISSION)", state);
 		break;
 	case ARBITER_ST_STAY:
-		pr_info("  - APBITER State: 0x%x (Maintain PERMISSION)", state);
+		pr_info("  - APBITER State: 0x%llx (Maintain PERMISSION)", state);
 		break;
 	default:
 		pr_info("  - ARBITER State is invalid");
@@ -323,27 +323,27 @@ static void exynos_cm_print_debug_core_state(uint32_t core_num,
 {
 	switch (state) {
 	case CORE_FSM_ST_IDLE:
-		pr_info("    > Core %d (%s) FSM State: 0x%x (SEMA Disable state)",
+		pr_info("    > Core %d (%s) FSM State: 0x%llx (SEMA Disable state)",
 			core_num, name, state);
 		break;
 	case CORE_FSM_ST_INIT:
-		pr_info("    > Core %d (%s) FSM State: 0x%x (Init value (SEMA enable))",
+		pr_info("    > Core %d (%s) FSM State: 0x%llx (Init value (SEMA enable))",
 			core_num, name, state);
 		break;
 	case CORE_FSM_ST_WAIT_SEMA:
-		pr_info("    > Core %d (%s) FSM State: 0x%x (REQ and wait PERMISSION)",
+		pr_info("    > Core %d (%s) FSM State: 0x%llx (REQ and wait PERMISSION)",
 			core_num, name, state);
 		break;
 	case CORE_FSM_ST_DECODE:
-		pr_info("    > Core %d (%s) FSM State: 0x%x (Maintain PERMISSION)",
+		pr_info("    > Core %d (%s) FSM State: 0x%llx (Maintain PERMISSION)",
 			core_num, name, state);
 		break;
 	case CORE_FSM_ST_DATA:
-		pr_info("    > Core %d (%s) FSM State: 0x%x (DATA in progress)",
+		pr_info("    > Core %d (%s) FSM State: 0x%llx (DATA in progress)",
 			core_num, name, state);
 		break;
 	case CORE_FSM_ST_DONE:
-		pr_info("    > Core %d (%s) FSM State: 0x%x (PERMISSION release)",
+		pr_info("    > Core %d (%s) FSM State: 0x%llx (PERMISSION release)",
 			core_num, name, state);
 		break;
 	default:
@@ -356,51 +356,51 @@ static void exynos_cm_print_debug_az_state(uint64_t state)
 {
 	switch (state) {
 	case AZ_FSM_ST_IDLE:
-		pr_info("    > AZ FSM State: 0x%x (SEMA Disable state)", state);
+		pr_info("    > AZ FSM State: 0x%llx (SEMA Disable state)", state);
 		break;
 	case AZ_FSM_ST_INIT:
-		pr_info("    > AZ FSM State: 0x%x (Init value)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Init value)", state);
 		break;
 	case AZ_FSM_ST_END:
-		pr_info("    > AZ FSM State: 0x%x (Auto Zeroise done)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Auto Zeroise done)", state);
 		break;
 	case AZ_FSM_ST_INT_SET:
-		pr_info("    > AZ FSM State: 0x%x (Interrupt setting)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Interrupt setting)", state);
 		break;
 	case AZ_FSM_ST_IP_SEL:
-		pr_info("    > AZ FSM State: 0x%x (Auto Zeroise IP select)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Auto Zeroise IP select)", state);
 		break;
 	case AZ_FSM_ST_START:
-		pr_info("    > AZ FSM State: 0x%x (Auto Zeroise start)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Auto Zeroise start)", state);
 		break;
 	case AZ_FSM_ST_WAIT:
-		pr_info("    > AZ FSM State: 0x%x (Waiting for Zeroise result)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Waiting for Zeroise result)", state);
 		break;
 	case AZ_FSM_ST_DONE:
-		pr_info("    > AZ FSM State: 0x%x (Receive Zeroise done interrupt and clearing interrupt)",
+		pr_info("    > AZ FSM State: 0x%llx (Receive Zeroise done interrupt and clearing interrupt)",
 			state);
 		break;
 	case AZ_FSM_ST_ERROR:
-		pr_info("    > AZ FSM State: 0x%x (Receive Zeroise error interrupt and clearing interrupt)",
+		pr_info("    > AZ FSM State: 0x%llx (Receive Zeroise error interrupt and clearing interrupt)",
 			state);
 		break;
 	case AZ_FSM_ST_SW_RESET:
-		pr_info("    > AZ FSM State: 0x%x (S/W reset upon receiving Zeroise error interrupt",
+		pr_info("    > AZ FSM State: 0x%llx (S/W reset upon receiving Zeroise error interrupt",
 			state);
 		break;
 	case AZ_FSM_ST_SW_RESET_WAIT:
-		pr_info("    > AZ FSM State: 0x%x (Waiting for S/W reset result)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Waiting for S/W reset result)", state);
 		break;
 	case AZ_FSM_ST_SW_RESET_CNT_INIT:
-		pr_info("    > AZ FSM State: 0x%x (S/W reset Period counter initialize)",
+		pr_info("    > AZ FSM State: 0x%llx (S/W reset Period counter initialize)",
 			state);
 		break;
 	case AZ_FSM_ST_PKE_INT_SET:
-		pr_info("    > AZ FSM State: 0x%x (interrupt setting for PKE Zeroise)",
+		pr_info("    > AZ FSM State: 0x%llx (interrupt setting for PKE Zeroise)",
 			state);
 		break;
 	case AZ_FSM_ST_PKE_SEL:
-		pr_info("    > AZ FSM State: 0x%x (Auto Zeroise PKE select)", state);
+		pr_info("    > AZ FSM State: 0x%llx (Auto Zeroise PKE select)", state);
 		break;
 	default:
 		pr_info("    > AZ FSM State is invalid");
@@ -444,9 +444,9 @@ static void exynos_cm_print_sss_debug_sysreg(struct cm_device *cmdev)
 		pr_info("    > SEMA_ACK History: 0x1");
 	}
 
-	pr_info("  - Request Cancel Counter: 0x%x", info->ap_info.dbg_req_cancel_cnt);
-	pr_info("  - Request Period Counter: 0x%x", info->ap_info.dbg_req_period_cnt);
-	pr_info("  - Timeout Counter: 0x%x", info->ap_info.dbg_to_cnt);
+	pr_info("  - Request Cancel Counter: 0x%llx", info->ap_info.dbg_req_cancel_cnt);
+	pr_info("  - Request Period Counter: 0x%llx", info->ap_info.dbg_req_period_cnt);
+	pr_info("  - Timeout Counter: 0x%llx", info->ap_info.dbg_to_cnt);
 
 	pr_info("------------------------------------------------------------------");
 	pr_info("  > CP Information");
@@ -475,9 +475,9 @@ static void exynos_cm_print_sss_debug_sysreg(struct cm_device *cmdev)
 		pr_info("    > SEMA_ACK History: 0x1");
 	}
 
-	pr_info("  - Request Cancel Counter: 0x%x", info->cp_info.dbg_req_cancel_cnt);
-	pr_info("  - Request Period Counter: 0x%x", info->cp_info.dbg_req_period_cnt);
-	pr_info("  - Timeout Counter: 0x%x", info->cp_info.dbg_to_cnt);
+	pr_info("  - Request Cancel Counter: 0x%llx", info->cp_info.dbg_req_cancel_cnt);
+	pr_info("  - Request Period Counter: 0x%llx", info->cp_info.dbg_req_period_cnt);
+	pr_info("  - Timeout Counter: 0x%llx", info->cp_info.dbg_to_cnt);
 
 	pr_info("-----------------------------------------------------------------");
 	pr_info("  > State Information");
@@ -491,8 +491,8 @@ static void exynos_cm_print_sss_debug_sysreg(struct cm_device *cmdev)
 
 	pr_info("  - AZ State");
 	exynos_cm_print_debug_az_state(info->st_info.az_fsm_state);
-	pr_info("    > AZ REQ AP: %d\n", info->st_info.az_req_ap);
-	pr_info("    > AZ REQ CP: %d\n", info->st_info.az_req_cp);
+	pr_info("    > AZ REQ AP: %llu\n", info->st_info.az_req_ap);
+	pr_info("    > AZ REQ CP: %llu\n", info->st_info.az_req_cp);
 	pr_info("=================================================================");
 }
 
@@ -509,7 +509,7 @@ static int __exynos_cm_itmon_notifier(struct notifier_block *nb,
 		return 0;
 
 	if (flag_check_timestamp == 0) {
-		pr_info("%s: debug handler timestamp 0x%lx\n", __func__, arch_timer_read_cntpct_el0());
+		pr_info("%s: debug handler timestamp 0x%llx\n", __func__, arch_timer_read_cntpct_el0());
 		flag_check_timestamp = 1;
 	}
 
@@ -553,7 +553,7 @@ static int exynos_cm_debug_handler(struct cm_device *cmdev)
 		return 0;
 
 	if (flag_check_timestamp == 0) {
-		pr_info("%s: debug handler timestamp 0x%lx\n", __func__, arch_timer_read_cntpct_el0());
+		pr_info("%s: debug handler timestamp 0x%llx\n", __func__, arch_timer_read_cntpct_el0());
 		flag_check_timestamp = 1;
 	}
 
@@ -681,7 +681,7 @@ static int exynos_cm_probe(struct platform_device *pdev)
 		pr_err("%s: getting debug information is failed.\n", __func__);
 		return ret;
 	}
-	pr_info("%s: cm_debug_mem_addr: 0x%lx, size: 0x%x\n", __func__,
+	pr_info("%s: cm_debug_mem_addr: 0x%llx, size: 0x%x\n", __func__,
 		cmdev->cm_debug_mem_addr, cmdev->cm_debug_mem_size);
 
 	/* get VA addresses */

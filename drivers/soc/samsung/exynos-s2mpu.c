@@ -145,7 +145,7 @@ static unsigned long exynos_s2mpu_notifier_call(struct s2mpu_info_data *data)
 	pr_info("====================================================\n");
 
 	if (p_ret & S2MPU_NOTIFIER_PANIC) {
-		pr_err("%s: Notifier Call Request Panic p_ret[%llx]\n",
+		pr_err("%s: Notifier Call Request Panic p_ret[%lx]\n",
 					__func__, p_ret);
 		return p_ret;
 	}
@@ -174,7 +174,7 @@ static irqreturn_t exynos_s2mpu_irq_handler(int irq, void *dev_id)
 	ret = exynos_hvc(HVC_CMD_GET_S2MPUFD_FAULT_INFO,
 			 irq_idx, 0, 0, 0);
 	if (ret)
-		pr_err("Can't handle %s S2MPU fault [%#llx]\n",
+		pr_err("Can't handle %s S2MPU fault [%#lx]\n",
 				s2mpu_list[irq_idx], ret);
 
 	return IRQ_WAKE_THREAD;
@@ -418,7 +418,7 @@ unsigned long exynos_s2mpu_set_all_blacklist(unsigned long base,
 	ret = exynos_hvc(HVC_FID_SET_ALL_S2MPU_BLACKLIST,
 			 base, size, 0, 0);
 	if (ret) {
-		pr_err("%s: [ERROR] base[%llx], size[%llx]\n",
+		pr_err("%s: [ERROR] base[%lx], size[%lx]\n",
 				__func__, base, size);
 		return ret;
 	}
@@ -498,9 +498,9 @@ unsigned long exynos_s2mpu_verify_subsystem_fw(const char *subsystem,
 	if ((fw_base == 0) || (fw_bin_size == 0) || (fw_mem_size == 0)) {
 		pr_err("%s: Invalid FW[%d] binary information",
 				__func__, fw_id);
-		pr_err(" - fw_base[%#llx]\n", fw_base);
-		pr_err(" - fw_bin_size[%#llx]\n", fw_bin_size);
-		pr_err(" - fw_mem_size[%#llx]\n", fw_mem_size);
+		pr_err(" - fw_base[%#lx]\n", fw_base);
+		pr_err(" - fw_bin_size[%#zx]\n", fw_bin_size);
+		pr_err(" - fw_mem_size[%#zx]\n", fw_mem_size);
 		return ERROR_INVALID_FW_BIN_INFO;
 	}
 
@@ -531,7 +531,7 @@ unsigned long exynos_s2mpu_verify_subsystem_fw(const char *subsystem,
 			 fw_bin_size,
 			 fw_mem_size);
 	if (ret) {
-		pr_err("%s: %s FW[%d] verification is failed (%#llx)\n",
+		pr_err("%s: %s FW[%d] verification is failed (%#lx)\n",
 				__func__, subsystem, fw_id, ret);
 		return ret;
 	}
@@ -586,7 +586,7 @@ unsigned long exynos_s2mpu_request_fw_stage2_ap(const char *subsystem)
 	ret = exynos_hvc(HVC_FID_REQUEST_FW_STAGE2_AP,
 			 idx, 0, 0, 0);
 	if (ret) {
-		pr_err("%s: Enabling %s FW Stage 2 AP is failed (%#llx)\n",
+		pr_err("%s: Enabling %s FW Stage 2 AP is failed (%#lx)\n",
 				__func__, subsystem, ret);
 		return ret;
 	}
@@ -641,7 +641,7 @@ unsigned long exynos_s2mpu_release_fw_stage2_ap(const char *subsystem,
 	ret = exynos_hvc(HVC_FID_RELEASE_FW_STAGE2_AP,
 			 idx, fw_id, 0, 0);
 	if (ret) {
-		pr_err("%s: %s FW[%d] release is failed (%#llx)\n",
+		pr_err("%s: %s FW[%d] release is failed (%#lx)\n",
 				__func__, subsystem, fw_id, ret);
 		return ret;
 	}
@@ -694,7 +694,7 @@ EXPORT_SYMBOL(exynos_pd_restore_s2mpu);
 #ifdef CONFIG_OF_RESERVED_MEM
 static int __init exynos_s2mpu_reserved_mem_setup(struct reserved_mem *remem)
 {
-	pr_err("%s: Reserved memory for S2MPU table: addr=%lx, size=%lx\n",
+	pr_err("%s: Reserved memory for S2MPU table: addr=%llx, size=%llx\n",
 			__func__, remem->base, remem->size);
 
 	return 0;
@@ -750,7 +750,7 @@ static ssize_t exynos_s2mpu_enable_test(struct device *dev,
 		if (!(ret & ((unsigned long)0x1 << idx))) {
 			s2mpu_success[idx] = 0;
 			dev_err(dev,
-				"s2mpu(%lld) is not enable\n",
+				"s2mpu(%lu) is not enable\n",
 				idx);
 		} else {
 			s2mpu_success[idx] = 1;
@@ -1018,7 +1018,7 @@ static int __init exynos_s2mpu_init(void)
 		return -EADDRNOTAVAIL;
 	}
 
-	pr_err("%s: Reserved memory for S2MPU table: addr=%lx, size=%lx\n",
+	pr_err("%s: Reserved memory for S2MPU table: addr=%llx, size=%llx\n",
 			__func__, rmem->base, rmem->size);
 
 	ret = of_property_read_u32(np, "subsystem-num", &subsystem_num);
@@ -1061,7 +1061,7 @@ static int __init exynos_s2mpu_init(void)
 	hvc_ret = exynos_hvc(HVC_FID_BAN_KERNEL_RO_REGION, 0, 0, 0, 0);
 
 	if (hvc_ret != 0)
-		pr_info("%s: S2MPU blacklist set fail, hvc_ret[%d]\n",
+		pr_info("%s: S2MPU blacklist set fail, hvc_ret[%lu]\n",
 				__func__, hvc_ret);
 	else
 		pr_info("%s: Set kernel RO region to all s2mpu blacklist done\n",
@@ -1069,7 +1069,7 @@ static int __init exynos_s2mpu_init(void)
 
 	get_s2mpu_pd_bitmap();
 
-	pr_info("%s: S2MPU PD bitmap - %llx\n", __func__, s2mpu_pd_bitmap);
+	pr_info("%s: S2MPU PD bitmap - %lx\n", __func__, s2mpu_pd_bitmap);
 	pr_info("%s: Making S2MPU list is done\n", __func__);
 
 	return platform_driver_register(&exynos_s2mpu_driver);

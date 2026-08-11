@@ -111,16 +111,16 @@ static void exynos_report_el2_crash_info(int cpu,
 
 		/* el1 sysregs */
 		pr_info("\t<el1 sysregs>\n\n");
-		pr_info("\tvbar_el1 = 0x%lx\n", read_sysreg(vbar_el1));
-		pr_info("\tsctlr_el1 = 0x%lx\n", read_sysreg(sctlr_el1));
-		pr_info("\tspsr_el1= 0x%lx\n", read_sysreg(spsr_el1));
-		pr_info("\tttbr0_el1 = 0x%lx\n", read_sysreg(ttbr0_el1));
-		pr_info("\tttbr1_el1 = 0x%lx\n", read_sysreg(ttbr1_el1));
-		pr_info("\ttcr_el1 = 0x%lx\n", read_sysreg(tcr_el1));
-		pr_info("\tmair_el1 = 0x%lx\n", read_sysreg(mair_el1));
-		pr_info("\telr_el1 = 0x%lx\n", read_sysreg(elr_el1));
-		pr_info("\tesr_el1 = 0x%lx\n", read_sysreg(esr_el1));
-		pr_info("\tfar_el1 = 0x%lx\n", read_sysreg(far_el1));
+		pr_info("\tvbar_el1 = 0x%llx\n", read_sysreg(vbar_el1));
+		pr_info("\tsctlr_el1 = 0x%llx\n", read_sysreg(sctlr_el1));
+		pr_info("\tspsr_el1= 0x%llx\n", read_sysreg(spsr_el1));
+		pr_info("\tttbr0_el1 = 0x%llx\n", read_sysreg(ttbr0_el1));
+		pr_info("\tttbr1_el1 = 0x%llx\n", read_sysreg(ttbr1_el1));
+		pr_info("\ttcr_el1 = 0x%llx\n", read_sysreg(tcr_el1));
+		pr_info("\tmair_el1 = 0x%llx\n", read_sysreg(mair_el1));
+		pr_info("\telr_el1 = 0x%llx\n", read_sysreg(elr_el1));
+		pr_info("\tesr_el1 = 0x%llx\n", read_sysreg(esr_el1));
+		pr_info("\tfar_el1 = 0x%llx\n", read_sysreg(far_el1));
 
 		pr_info("\n======================================================\n");
 		pr_info("\n");
@@ -164,7 +164,7 @@ static irqreturn_t exynos_el2_dynamic_lv3_irq_handler_thread(int irq, void *dev_
 #endif /* CONFIG_DEBUG_KMEMLEAK */
 			exynos_lv3_table_idx++;
 			buf_pa = virt_to_phys(buf);
-			pr_info("%s: Allocate exynos lv3 256K table buf VA[%#llx]/IPA[%#llx]\n",
+			pr_info("%s: Allocate exynos lv3 256K table buf VA[%#lx]/IPA[%#lx]\n",
 					__func__, (unsigned long)buf, buf_pa);
 			break;
 		}
@@ -179,7 +179,7 @@ static irqreturn_t exynos_el2_dynamic_lv3_irq_handler_thread(int irq, void *dev_
 			 buf_pa, EL2_DYNAMIC_LV3_TABLE_BUF_256K,
 			 0, 0);
 	if (ret) {
-		pr_err("%s: deliver lv3 table failed ret:%llx\n",
+		pr_err("%s: deliver lv3 table failed ret:%lx\n",
 				__func__, ret);
 	}
 
@@ -217,7 +217,7 @@ static ssize_t exynos_stage2_enable_test(struct device *dev,
 		if (!ret) {
 			stage2_success = 0;
 			dev_err(dev,
-				"%llx core Stage2 mapping is not enable\n",
+				"%lx core Stage2 mapping is not enable\n",
 				i);
 			return -EINVAL;
 		}
@@ -249,7 +249,7 @@ static ssize_t exynos_el2_log_print(struct device *dev,
 			    (unsigned long)buf_pa, 0, 0, 0);
 	if (ret_64) {
 		dev_err(dev,
-			"Fail to get EL2 log buf, ret[%llx]\n",
+			"Fail to get EL2 log buf, ret[%lx]\n",
 			ret_64);
 		return -EINVAL;
 	}
@@ -273,7 +273,7 @@ static ssize_t exynos_el2_log_clear(struct device *dev,
 			 0, EL2_LOG_BUFFER_CLEAR, 0, 0);
 	if (ret) {
 		dev_err(dev,
-			"Fail to reset EL2 log cur, ret[%llx]\n",
+			"Fail to reset EL2 log cur, ret[%lx]\n",
 			ret);
 		return -EINVAL;
 	}
@@ -332,7 +332,7 @@ static int exynos_el2_probe(struct platform_device *pdev)
 			    hwirq, 0, 0, 0);
 	if (ret_64) {
 		dev_err(&pdev->dev,
-			"Fail to deliver irq num, ret[%llx]\n",
+			"Fail to deliver irq num, ret[%lx]\n",
 			ret_64);
 		return -EINVAL;
 	}
@@ -360,7 +360,7 @@ static int exynos_el2_probe(struct platform_device *pdev)
 			      0, 0, 0);
 	if (info_ver != HARX_INFO_VERSION) {
 		dev_err(&pdev->dev,
-			"HARX_INFO_VERSION mismatch [%llx]\n",
+			"HARX_INFO_VERSION mismatch [%lx]\n",
 			info_ver);
 		return -EINVAL;
 	}
@@ -384,7 +384,7 @@ static int exynos_el2_probe(struct platform_device *pdev)
 	}
 
 	dev_info(&pdev->dev,
-		 "EL2 log buffer base[%#llx]/size[%#llx]\n",
+		 "EL2 log buffer base[%#lx]/size[%#lx]\n",
 		 log_base, log_size);
 
 	ret = dbg_snapshot_add_bl_item_info(EL2_LOG_DSS_NAME,
@@ -427,7 +427,7 @@ static int __init exynos_el2_dynamic_lv3_table_init(void)
 			kmemleak_no_scan(exynos_lv3_table_4MB);
 #endif /* CONFIG_DEBUG_KMEMLEAK */
 			buf_pa = virt_to_phys(buf);
-			pr_info("%s: Allocate 4MB buffer VA[%#llx]/IPA[%#llx]\n",
+			pr_info("%s: Allocate 4MB buffer VA[%#lx]/IPA[%#lx]\n",
 					__func__, (unsigned long)buf, buf_pa);
 			break;
 		}
@@ -442,7 +442,7 @@ static int __init exynos_el2_dynamic_lv3_table_init(void)
 	ret = exynos_hvc(HVC_FID_SET_EL2_LV3_TABLE_BUF,
 			 buf_pa, EL2_LV3_TABLE_BUF_SIZE_4MB, 0, 0);
 	if (ret) {
-		pr_err("%s: Fail to allocate lv3 table buf ret = %llx\n",
+		pr_err("%s: Fail to allocate lv3 table buf ret = %lx\n",
 				__func__, ret);
 		return -EINVAL;
 	}
@@ -466,7 +466,7 @@ static int __init exynos_el2_crash_info_init(void)
 		if (buf != NULL) {
 			el2_crash_buf = buf;
 			buf_pa = virt_to_phys(buf);
-			pr_info("%s: Allocate EL2 crash buffer VA[%#llx]/IPA[%#llx] len[%#llx]\n",
+			pr_info("%s: Allocate EL2 crash buffer VA[%#lx]/IPA[%#lx] len[%#zx]\n",
 					__func__, (unsigned long)el2_crash_buf, buf_pa, len);
 
 			break;

@@ -450,7 +450,7 @@ static int exynos_wow_probe(struct platform_device *pdev)
 	ret = exynos_wow_parse_dt(pdev);
 
 	if (ret) {
-		dev_err(&pdev->dev, "failed to parse dt (%ld)\n", ret);
+		dev_err(&pdev->dev, "failed to parse dt (%d)\n", ret);
 		kfree(exynos_wow);
 		exynos_wow = NULL;
 		return ret;

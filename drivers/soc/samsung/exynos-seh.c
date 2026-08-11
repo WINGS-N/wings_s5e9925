@@ -129,7 +129,7 @@ static int  __init exynos_set_seh_address(void)
 	flush_dcache_page(page_ptr);
 
 	phys = (char *)virt_to_phys(smc_debug_mem);
-	pr_err("%s: alloc kmem for smc_dbg virt: 0x%lx phys: 0x%lx size: %d.\n",
+	pr_err("%s: alloc kmem for smc_dbg virt: 0x%s phys: 0x%s size: %d.\n",
 			__func__, smc_debug_mem, phys, size);
 	ret = exynos_smc(SMC_CMD_SET_DEBUG_MEM, (u64)phys, (u64)size, 0);
 
