@@ -254,7 +254,13 @@ BUILD_MODULES() {
 
     # First we add the order from Samsung into our new modules.load
     # And we sed it out of modules.order
+    # A name that was not built is skipped: the loader treats a missing entry in
+    # modules.load as fatal, and 6.1 builds some of these into the kernel
     for i in $INITIAL_ORDER; do
+        if [[ -z "$(find "$KERNEL_DIR_PATH" -name "$i" -print -quit)" ]]; then
+            echo "Note: $i was not built, leaving it out of modules.load"
+            continue
+        fi
         echo "$i" >> "$KERNEL_DIR_PATH/modules.load" || return 1
         sed -i "/$i/d" "$KERNEL_DIR_PATH/modules.order" || return 1
     done
