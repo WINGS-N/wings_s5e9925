@@ -224,7 +224,8 @@ static void sec_pm_init_sysfs(void)
 
 	pr_info("%s\n", __func__);
 	sec_pm_dev = sec_device_create(NULL, "sec_pm_cpufreq");
-	sysfs_create_group(&sec_pm_dev->kobj, &sec_pm_cpufreq_group);
+	if (sysfs_create_group(&sec_pm_dev->kobj, &sec_pm_cpufreq_group))
+		pr_warn("%s: failed to create sysfs group\n", __func__);
 	init_done = 1;
 }
 

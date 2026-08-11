@@ -12,6 +12,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/of.h>
 #include <linux/module.h>
 #include <linux/regmap.h>
@@ -339,7 +340,8 @@ static int sec_reboot(struct notifier_block *this,
 	if (sec_reboot_on_panic && !cmd)
 		cmd = panic_str;
 
-	pr_emerg("%s (%d, %s)\n", __func__, reboot_mode, cmd ? cmd : "(null)");
+	pr_emerg("%s (%d, %s)\n", __func__, reboot_mode,
+			cmd ? (const char *)cmd : "(null)");
 
 	//secdbg_base_clear_magic_rambase();
 

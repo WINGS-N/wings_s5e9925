@@ -665,7 +665,8 @@ static void simulate_TASK_HARD_LATENCY(char **argv, int argc)
 	if (argc) {
 		cpu = str_to_num(argv[0]);
 		if (argc >= 2)
-			kstrtoul(argv[1], 10, &sec_latency);
+			if (kstrtoul(argv[1], 10, &sec_latency))
+				pr_warn("%s: bad latency value\n", __func__);
 	}
 
 	if (!argc || cpu < 0 || cpu >= num_possible_cpus()) {
@@ -692,7 +693,8 @@ static void simulate_IRQ_HARD_LATENCY(char **argv, int argc)
 	if (argc) {
 		cpu = str_to_num(argv[0]);
 		if (argc == 2)
-			kstrtoul(argv[1], 10, &sec_latency);
+			if (kstrtoul(argv[1], 10, &sec_latency))
+				pr_warn("%s: bad latency value\n", __func__);
 	}
 
 	if (!argc || cpu < 0 || cpu >= num_possible_cpus()) {
@@ -1511,7 +1513,8 @@ static void simulate_POWER_OFF(char **argv, int argc)
 	if (argc) {
 		enable = str_to_num(argv[0]);
 		if (argc == 2)
-			kstrtoul(argv[1], 16, &off_debug_config_value);
+			if (kstrtoul(argv[1], 16, &off_debug_config_value))
+				pr_warn("%s: bad debug_config value\n", __func__);
 	}
 
 	if (enable == 1) {

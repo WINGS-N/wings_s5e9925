@@ -64,7 +64,8 @@ static void secdbg_print_mutex_info(struct task_struct *task, struct sec_debug_w
 
 static void secdbg_print_rtmutex_info(struct task_struct *task, struct sec_debug_wait *winfo, bool raw)
 {
-	struct rt_mutex *wmutex = (struct rt_mutex *)winfo->data;
+	/* 6.0 split rt_mutex; the owner moved into the embedded rt_mutex_base */
+	struct rt_mutex_base *wmutex = (struct rt_mutex_base *)winfo->data;
 	struct task_struct *owner_task = __mutex_owner_task((unsigned long)READ_ONCE(wmutex->owner));
 
 	pr_info("RTmutex: %pS", wmutex);
@@ -188,12 +189,12 @@ static void secdbg_dtsk_mutex_finish(void *ignore, struct mutex *lock)
 	secdbg_dtsk_set_data(DTYPE_NONE, NULL);
 }
 
-static void secdbg_dtsk_rtmutex_start(void *ignore, struct rt_mutex *lock)
+static void secdbg_dtsk_rtmutex_start(void *ignore, struct rt_mutex_base *lock)
 {
 	secdbg_dtsk_set_data(DTYPE_RTMUTEX, lock);
 }
 
-static void secdbg_dtsk_rtmutex_finish(void *ignore, struct rt_mutex *lock)
+static void secdbg_dtsk_rtmutex_finish(void *ignore, struct rt_mutex_base *lock)
 {
 	secdbg_dtsk_set_data(DTYPE_NONE, NULL);
 }

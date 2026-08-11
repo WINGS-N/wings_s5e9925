@@ -35,7 +35,9 @@ static int initialized;
 
 static int sec_sdcard_ramdump(const char *val, const struct kernel_param *kp)
 {
-	kstrtouint(val, 16, &dump_sink);
+	if (kstrtouint(val, 16, &dump_sink))
+		return -EINVAL;
+
 	pr_crit("%s: %s %x\n", __func__, val, dump_sink);
 
 	if (!initialized)
@@ -127,7 +129,7 @@ static void sec_free_rdx_bootdev(phys_addr_t paddr, u64 size)
 
 	memset(phys_to_virt(paddr), 0, size);
 
-	ret = memblock_free(paddr, size);
+	ret = memblock_phys_free(paddr, size);
 	if (ret) {
 		pr_err("memblock_free failed (ret : %d)\n", ret);
 		goto out;

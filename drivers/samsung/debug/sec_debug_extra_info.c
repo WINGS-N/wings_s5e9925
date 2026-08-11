@@ -6,6 +6,7 @@
  *              http://www.samsung.com
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
@@ -1300,7 +1301,7 @@ static const char *esr_class_str[] = {
 	[ESR_ELx_EC_BRK64]		= "BRK (AArch64)",
 };
 
-static void secdbg_exin_set_esr(unsigned int esr)
+static void secdbg_exin_set_esr(unsigned long esr)
 {
 	set_item_val("ESR", "%s (0x%08x)", esr_class_str[ESR_ELx_EC(esr)], esr);
 }
@@ -1411,28 +1412,31 @@ static void android_vh_watchdog_timer_softlockup(void *data,
 	}
 }
 static void android_rvh_do_undefinstr(void *data,
-		struct pt_regs *regs, bool user)
+		struct pt_regs *regs, unsigned long esr)
 {
 	if (!user_mode(regs))
 		secdbg_exin_set_fault(UNDEF_FAULT, (unsigned long)regs->pc, regs);
 }
 
-static void android_rvh_bad_mode(void *data,
-		struct pt_regs *regs, unsigned int esr, int reason)
+/*
+ * android_rvh_bad_mode is gone in 6.1; android_rvh_panic_unhandled took its
+ * place and reports the vector name instead of the numeric reason. The old
+ * handler used reason == 0xFA017 to tell a pointer-authentication failure
+ * apart from a generic bad mode, and there is nothing to test for that now,
+ * so every unhandled vector is recorded as BAD_MODE_FAULT. PTRAUTH_FAULT is
+ * consequently never set from here any more.
+ */
+static void android_rvh_panic_unhandled(void *data,
+		struct pt_regs *regs, const char *vector, unsigned long esr)
 {
 	if (!user_mode(regs)) {
-		if (reason == 0xFA017) {
-			secdbg_exin_set_fault(PTRAUTH_FAULT, (unsigned long)regs->pc, regs);
-			secdbg_exin_set_esr(esr);
-		} else {
-			secdbg_exin_set_fault(BAD_MODE_FAULT, (unsigned long)regs->pc, regs);
-			secdbg_exin_set_esr(esr);
-		}
+		secdbg_exin_set_fault(BAD_MODE_FAULT, (unsigned long)regs->pc, regs);
+		secdbg_exin_set_esr(esr);
 	}
 }
 
 static void android_rvh_arm64_serror_panic(void *data,
-		struct pt_regs *regs, unsigned int esr)
+		struct pt_regs *regs, unsigned long esr)
 {
 	if (regs && !user_mode(regs)) {
 		secdbg_exin_set_fault(SERROR_FAULT, (unsigned long)regs->pc, regs);
@@ -1440,15 +1444,17 @@ static void android_rvh_arm64_serror_panic(void *data,
 	}
 }
 
+/* 6.1 reordered these three hooks: the pt_regs pointer moved to the end. */
 static void android_rvh_die_kernel_fault(void *data,
-		struct pt_regs *regs, unsigned int esr, unsigned long addr, const char *msg)
+		const char *msg, unsigned long addr, unsigned long esr,
+		struct pt_regs *regs)
 {
 	secdbg_exin_set_fault(KERNEL_FAULT, addr, regs);
 	secdbg_exin_set_esr(esr);
 }
 
-static void android_rvh_do_sea(void *data, struct pt_regs *regs,
-		unsigned int esr, unsigned long addr, const char *msg)
+static void android_rvh_do_sea(void *data, unsigned long addr,
+		unsigned long esr, struct pt_regs *regs)
 {
 	if (!user_mode(regs)) {
 		secdbg_exin_set_fault(SEABORT_FAULT, addr, regs);
@@ -1456,15 +1462,14 @@ static void android_rvh_do_sea(void *data, struct pt_regs *regs,
 	}
 }
 
-static void android_rvh_do_mem_abort(void *data,
-		struct pt_regs *regs, unsigned int esr, unsigned long addr, const char *msg)
-{
-	secdbg_exin_set_fault(MEM_ABORT_FAULT, addr, regs);
-	secdbg_exin_set_esr(esr);
-}
+/*
+ * android_rvh_do_mem_abort does not exist in 6.1. MEM_ABORT_FAULT is no
+ * longer recorded; the more specific do_sea and do_sp_pc_abort hooks above
+ * still cover the cases they always did.
+ */
 
-static void android_rvh_do_sp_pc_abort(void *data,
-		struct pt_regs *regs, unsigned int esr, unsigned long addr, bool user)
+static void android_rvh_do_sp_pc_abort(void *data, unsigned long addr,
+		unsigned long esr, struct pt_regs *regs)
 {
 	if (!user_mode(regs)) {
 		secdbg_exin_set_fault(SP_PC_ABORT_FAULT, addr, regs);
@@ -1547,11 +1552,10 @@ static void register_vendor_hooks(void)
 {
 	register_trace_android_vh_watchdog_timer_softlockup(android_vh_watchdog_timer_softlockup, NULL);
 	register_trace_android_rvh_do_undefinstr(android_rvh_do_undefinstr, NULL);
-	register_trace_android_rvh_bad_mode(android_rvh_bad_mode, NULL);
+	register_trace_android_rvh_panic_unhandled(android_rvh_panic_unhandled, NULL);
 	register_trace_android_rvh_arm64_serror_panic(android_rvh_arm64_serror_panic, NULL);
 	register_trace_android_rvh_die_kernel_fault(android_rvh_die_kernel_fault, NULL);
 	register_trace_android_rvh_do_sea(android_rvh_do_sea, NULL);
-	register_trace_android_rvh_do_mem_abort(android_rvh_do_mem_abort, NULL);
 	register_trace_android_rvh_do_sp_pc_abort(android_rvh_do_sp_pc_abort, NULL);
 	register_trace_android_rvh_report_bug(android_rvh_report_bug, NULL);
 	register_trace_android_vh_try_to_freeze_todo_unfrozen(android_vh_try_to_freeze_todo_unfrozen, NULL);

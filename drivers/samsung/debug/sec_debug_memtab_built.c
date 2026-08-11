@@ -45,14 +45,22 @@ void secdbg_base_built_set_memtab_info(struct sec_debug_memtab *mtab)
 DEFINE_MEMBER_TYPE(task_struct_pid, task_struct, pid);
 DEFINE_MEMBER_TYPE(task_struct_comm, task_struct, comm);
 DEFINE_MEMBER_TYPE(thread_info_flags, thread_info, flags);
-DEFINE_MEMBER_TYPE(task_struct_state, task_struct, state);
+/* 5.14 renamed task_struct::state to __state */
+DEFINE_MEMBER_TYPE(task_struct_state, task_struct, __state);
 DEFINE_MEMBER_TYPE(task_struct_exit_state, task_struct, exit_state);
 DEFINE_MEMBER_TYPE(task_struct_stack, task_struct, stack);
 DEFINE_MEMBER_TYPE(task_struct_flags, task_struct, flags);
 DEFINE_MEMBER_TYPE(task_struct_on_cpu, task_struct, on_cpu);
 DEFINE_MEMBER_TYPE(task_struct_on_rq, task_struct, on_rq);
 DEFINE_MEMBER_TYPE(task_struct_sched_class, task_struct, sched_class);
-DEFINE_MEMBER_TYPE(task_struct_cpu, task_struct, cpu);
+/*
+ * 5.16 moved the cpu number out of task_struct into thread_info. On arm64
+ * CONFIG_THREAD_INFO_IN_TASK is set and thread_info is the first member of
+ * task_struct, so an offset taken within thread_info is still the correct
+ * offset from a task_struct pointer, and the entry keeps its meaning for
+ * whatever parses this table.
+ */
+DEFINE_MEMBER_TYPE(task_struct_cpu, thread_info, cpu);
 #if IS_ENABLED(CONFIG_SEC_DEBUG_DTASK)
 DEFINE_MEMBER_TYPE(task_struct_ssdbg_wait__type, task_struct, android_oem_data1[0]);
 DEFINE_MEMBER_TYPE(task_struct_ssdbg_wait__data, task_struct, android_oem_data1[1]);
@@ -64,7 +72,11 @@ DEFINE_MEMBER_TYPE(raw_spinlock_owner, raw_spinlock, owner);
 DEFINE_MEMBER_TYPE(rw_semaphore_count, rw_semaphore, count);
 DEFINE_MEMBER_TYPE(rw_semaphore_owner, rw_semaphore, owner);
 #ifdef CONFIG_RT_MUTEXES
-DEFINE_MEMBER_TYPE(rt_mutex_owner, rt_mutex, owner);
+/*
+ * 6.0 split struct rt_mutex into an rt_mutex_base plus debug fields; owner
+ * lives in the base, which is the first member, so the offset is unchanged.
+ */
+DEFINE_MEMBER_TYPE(rt_mutex_owner, rt_mutex_base, owner);
 #endif
 DEFINE_MEMBER_TYPE(task_struct_normal_prio, task_struct, normal_prio);
 DEFINE_MEMBER_TYPE(task_struct_rt_priority, task_struct, rt_priority);

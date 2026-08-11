@@ -7,6 +7,7 @@
  *
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>

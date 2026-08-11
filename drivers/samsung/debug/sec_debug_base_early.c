@@ -227,10 +227,12 @@ static void secdbg_base_set_taskinfo(void)
 
 	task->ti.struct_size = sizeof(struct thread_info);
 	SET_MEMBER_TYPE_INFO(&task->ti.flags, struct thread_info, flags);
-	SET_MEMBER_TYPE_INFO(&task->ts.cpu, struct task_struct, cpu);
+	/* 5.16 moved the cpu number from task_struct into thread_info */
+	SET_MEMBER_TYPE_INFO(&task->ts.cpu, struct thread_info, cpu);
 
 	task->ts.struct_size = sizeof(struct task_struct);
-	SET_MEMBER_TYPE_INFO(&task->ts.state, struct task_struct, state);
+	/* 5.14 renamed task_struct::state to __state */
+	SET_MEMBER_TYPE_INFO(&task->ts.state, struct task_struct, __state);
 	SET_MEMBER_TYPE_INFO(&task->ts.exit_state, struct task_struct,
 					exit_state);
 	SET_MEMBER_TYPE_INFO(&task->ts.stack, struct task_struct, stack);

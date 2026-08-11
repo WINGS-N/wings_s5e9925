@@ -33,7 +33,7 @@ static inline char get_state(struct task_struct *p)
 	if (!p)
 		return 0;
 
-	state = (p->state | p->exit_state) & (TASK_STATE_MAX - 1);
+	state = (READ_ONCE(p->__state) | p->exit_state) & (TASK_STATE_MAX - 1);
 
 	while (state) {
 		idx++;
@@ -96,10 +96,13 @@ void secdbg_softdog_show_info(void)
 
 	if (p) {
 		pr_auto(ASL5, "[SOFTDOG] %s:%d %c(%d) exec:%lluns\n",
-			p->comm, p->pid, get_state(p), (int)p->state, p->se.exec_start);
+			p->comm, p->pid, get_state(p), (int)READ_ONCE(p->__state),
+			p->se.exec_start);
 
-		if (task_running(task_rq(p), p)) {
-			csd.flags = 0;
+		/* task_running() became task_on_cpu() in 6.1 */
+		if (task_on_cpu(task_rq(p), p)) {
+			/* the csd flags moved into the embedded node in 5.10+ */
+			csd.node.u_flags = 0;
 			csd.func = show_callstack;
 			csd.info = NULL;
 			smp_call_function_single_async(task_cpu(p), &csd);

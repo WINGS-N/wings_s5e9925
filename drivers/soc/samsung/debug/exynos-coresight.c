@@ -9,6 +9,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/cpu.h>
 #include <linux/cpu_pm.h>
 #include <linux/module.h>
