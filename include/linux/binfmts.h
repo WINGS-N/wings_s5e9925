@@ -137,13 +137,39 @@ int kernel_execve(const char *filename,
 
 bool freq_control_blocking_enabled(void);
 
+/*
+ * get_task_exe_file() and get_mm_exe_file() are not exported, so this inline
+ * cannot call them from a module. The logic is reproduced from primitives that
+ * modules do have: task_lock(), rcu_dereference() and get_file_rcu(). Kernel
+ * threads borrow an mm and are skipped, as in the original. The caller owns
+ * the reference and must fput() it.
+ */
+static inline struct file *task_exe_file(struct task_struct *tsk)
+{
+	struct file *exe_file = NULL;
+	struct mm_struct *mm;
+
+	task_lock(tsk);
+	mm = tsk->mm;
+	if (mm && !(tsk->flags & PF_KTHREAD)) {
+		rcu_read_lock();
+		exe_file = rcu_dereference(mm->exe_file);
+		if (exe_file && !get_file_rcu(exe_file))
+			exe_file = NULL;
+		rcu_read_unlock();
+	}
+	task_unlock(tsk);
+
+	return exe_file;
+}
+
 static inline bool task_has_exec_prefix(struct task_struct *tsk, const char *prefix)
 {
 	struct file *exe_file;
 	const char *exe_name;
 	bool match = false;
 
-	exe_file = get_task_exe_file(tsk);
+	exe_file = task_exe_file(tsk);
 	if (!exe_file)
 		return false;
 

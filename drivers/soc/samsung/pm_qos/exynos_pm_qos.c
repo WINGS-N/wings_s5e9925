@@ -50,32 +50,6 @@
 #include <linux/uaccess.h>
 #include <linux/export.h>
 
-/*
- * sec_get_task_exe_file() lost its EXPORT_SYMBOL, and so did get_mm_exe_file(),
- * so neither is reachable from a module in 6.1. The logic is reproduced here
- * from primitives that are: task_lock(), rcu_dereference() and the
- * get_file_rcu() macro in <linux/fs.h>. Kernel threads borrow an mm and are
- * skipped, exactly as the original did. The caller still owns the reference
- * and must fput() it.
- */
-static __maybe_unused struct file *sec_get_task_exe_file(struct task_struct *task)
-{
-	struct file *exe_file = NULL;
-	struct mm_struct *mm;
-
-	task_lock(task);
-	mm = task->mm;
-	if (mm && !(task->flags & PF_KTHREAD)) {
-		rcu_read_lock();
-		exe_file = rcu_dereference(mm->exe_file);
-		if (exe_file && !get_file_rcu(exe_file))
-			exe_file = NULL;
-		rcu_read_unlock();
-	}
-	task_unlock(task);
-
-	return exe_file;
-}
 
 //#include <trace/events/power.h>
 

@@ -129,7 +129,12 @@ static void sec_free_rdx_bootdev(phys_addr_t paddr, u64 size)
 
 	memset(phys_to_virt(paddr), 0, size);
 
-	ret = memblock_phys_free(paddr, size);
+	/*
+	 * memblock_phys_free() is not exported; memblock_free() is, and in 6.1 it
+	 * takes a virtual address and returns void.
+	 */
+	memblock_free(phys_to_virt(paddr), size);
+	ret = 0;
 	if (ret) {
 		pr_err("memblock_free failed (ret : %d)\n", ret);
 		goto out;
