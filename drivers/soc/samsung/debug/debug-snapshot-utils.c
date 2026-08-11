@@ -515,7 +515,7 @@ EXPORT_SYMBOL_GPL(dbg_snapshot_kick_watchdog);
 
 #define task_contributes_to_load(task)  \
 	((READ_ONCE((task)->__state) & TASK_UNINTERRUPTIBLE) != 0 && \
-		((task)->flags & PF_FROZEN) == 0 && \
+		!frozen(task) && \
 		(READ_ONCE((task)->__state) & TASK_NOLOAD) == 0)
 
 static unsigned long dbg_snapshot_get_wchan(struct task_struct *p)
@@ -1014,16 +1014,13 @@ static int dbg_snapshot_post_panic_handler(struct notifier_block *nb,
 
 static long probe_kernel_addr(void *dst, const void *src, size_t size)
 {
-	long ret;
-	mm_segment_t old_fs = get_fs();
-
-	set_fs(KERNEL_DS);
-	pagefault_disable();
-	ret = __copy_from_user_inatomic(dst, src, size);
-	pagefault_enable();
-	set_fs(old_fs);
-
-	return ret;
+	/*
+	 * This used to open a KERNEL_DS window around
+	 * __copy_from_user_inatomic(); set_fs() is gone, and
+	 * copy_from_kernel_nofault() is the interface that replaced it.
+	 * Both return non-zero on failure, which is all the caller checks.
+	 */
+	return copy_from_kernel_nofault(dst, src, size);
 }
 
 static void show_data(unsigned long addr, int nbytes, const char *name)
@@ -1062,11 +1059,8 @@ static void show_extra_register_data(struct pt_regs *regs, int nbytes)
 {
 	unsigned int i;
 	unsigned long flags;
-	mm_segment_t fs;
 
 	raw_spin_lock_irqsave(&dss_desc.ctrl_lock, flags);
-	fs = get_fs();
-	set_fs(KERNEL_DS);
 
 	show_data(regs->pc - nbytes, nbytes * 2, "PC");
 	show_data(regs->regs[30] - nbytes, nbytes * 2, "LR");
@@ -1078,7 +1072,6 @@ static void show_extra_register_data(struct pt_regs *regs, int nbytes)
 		show_data(regs->regs[i] - nbytes, nbytes * 2, name);
 	}
 
-	set_fs(fs);
 	raw_spin_unlock_irqrestore(&dss_desc.ctrl_lock, flags);
 }
 
