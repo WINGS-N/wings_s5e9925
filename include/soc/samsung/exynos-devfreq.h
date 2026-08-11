@@ -289,7 +289,7 @@ static inline unsigned long exynos_devfreq_get_domain_freq(unsigned int devfreq_
 {
 	return 0;
 }
-static void exynos_devfreq_set_profile(unsigned int devfreq_type, int enable)
+static inline void exynos_devfreq_set_profile(unsigned int devfreq_type, int enable)
 {
 }
 #endif

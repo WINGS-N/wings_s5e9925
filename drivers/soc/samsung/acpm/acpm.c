@@ -179,9 +179,9 @@ static int plugins_init(void)
 					if (of_property_read_bool(exynos_acpm->dev->of_node, "use-plugin-library"))
 						fvmap_base_address = acpm_srambase + offset;
 
-					pr_err("acpm_sram_base: 0x%x\n", acpm_srambase);
+					pr_err("acpm_sram_base: %p\n", acpm_srambase);
 					pr_err("plugins[i].base_addr & ~0x1: 0x%x\n", (plugins[i].base_addr & ~0x1));
-					pr_err("fvmap_base_address: 0x%x\n", fvmap_base_address);
+					pr_err("fvmap_base_address: %p\n", fvmap_base_address);
 				}
 			}
 		}

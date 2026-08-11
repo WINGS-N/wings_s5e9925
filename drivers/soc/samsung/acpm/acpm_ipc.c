@@ -7,6 +7,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/notifier.h>
@@ -1062,7 +1063,7 @@ int acpm_ipc_probe(struct platform_device *pdev)
 			ch_buf = NULL;
 			dev_info(&pdev->dev, "interrupt channels empty\n");
 		} else {
-			dev_info(&pdev->dev, "interrupt channels buf %x, len %d\n", (u64)ch_buf, len);
+			dev_info(&pdev->dev, "interrupt channels buf %llx, len %d\n", (u64)ch_buf, len);
 		}
 	} else {
 		ch_buf = NULL;

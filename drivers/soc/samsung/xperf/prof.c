@@ -328,14 +328,14 @@ static int cpufreq_log_thread(void *data)
 
 		pgrp = find_vpid(pid);
 		do_each_pid_thread(pgrp, PIDTYPE_TGID, p) {
-			if (p->state == TASK_RUNNING) {
+			if (READ_ONCE(p->__state) == TASK_RUNNING) {
 				util = p->se.avg.util_avg;
 				if (util > util_thd) {
 					for (i = 0; i < MAX_TNAMES; i++) {
 						if (strlen(tns[i]) > 1) {
 							if (!strncmp(p->comm, tns[i], strlen(tns[i]))) {
-								pr_info("[%s] util_thd=%d util=%d tid=%d cpu=%d tns[%d]=%s p->comm=%s", prefix, util_thd, util, p->pid, p->cpu, i, tns[i], p->comm);
-								task_num_cpus[p->cpu] = i + 1;		// tnames index + 1
+								pr_info("[%s] util_thd=%d util=%d tid=%d cpu=%d tns[%d]=%s p->comm=%s", prefix, util_thd, util, p->pid, task_cpu(p), i, tns[i], p->comm);
+								task_num_cpus[task_cpu(p)] = i + 1;		// tnames index + 1
 							}
 						}
 					}
