@@ -112,7 +112,8 @@ int exynos_cpuhp_add_request(struct cpuhp_request *req)
 	mutex_lock(&cpuhp.lock);
 
 	if (req->active) {
-		pr_info("cpuhp request(%s) is already added\n");
+		pr_info("cpuhp request(%s) is already added\n", req->name);
+		mutex_unlock(&cpuhp.lock);
 		return -EBUSY;
 	}
 
@@ -517,7 +518,8 @@ static void init_setup_cpus(void)
 	mutex_unlock(&cpuhp.lock);
 
 	if (ret)
-		pr_warn("%s: Failed setup_cpus %*pbl", cpumask_pr_args(&setup_mask));
+		pr_warn("%s: Failed setup_cpus %*pbl", __func__,
+			cpumask_pr_args(&setup_mask));
 	else
 		pr_info("%s: bootargs setup_cpus = %s\n", __func__, setup_cpus);
 }

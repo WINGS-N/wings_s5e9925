@@ -759,6 +759,8 @@ static ssize_t store(struct kobject *kobj, struct attribute *at,
 	return fvattr->store(kobj, buf, count);
 }
 
+ATTRIBUTE_GROUPS(exynos_afm);
+
 static const struct sysfs_ops afm_sysfs_ops = {
 	.show	= show,
 	.store	= store,
@@ -766,7 +768,7 @@ static const struct sysfs_ops afm_sysfs_ops = {
 
 static struct kobj_type ktype_afm = {
 	.sysfs_ops	= &afm_sysfs_ops,
-	.default_attrs	= exynos_afm_attrs,
+	.default_groups	= exynos_afm_groups,
 };
 
 /****************************************************************/

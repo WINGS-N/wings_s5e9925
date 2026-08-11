@@ -497,7 +497,7 @@ static ssize_t show_stats(char *buf, bool profile)
 			pm = per_cpu_ptr(cpupm, cpu);
 			stat = profile ? pm->stat_snapshot : pm->stat;
 			ret += scnprintf(buf + ret, PAGE_SIZE - ret,
-					 "cpu%d %d %d %lld (%d%%)\n",
+					 "cpu%d %d %d %lld (%lld%%)\n",
 					 cpu,
 					 stat[i].entry_count,
 					 stat[i].cancel_count,
@@ -510,7 +510,7 @@ static ssize_t show_stats(char *buf, bool profile)
 	list_for_each_entry(mode, &mode_list, list) {
 		stat = profile ? &mode->stat_snapshot : &mode->stat;
 		ret += scnprintf(buf + ret, PAGE_SIZE - ret,
-				 "%-7s %d %d %lld (%d%%)\n",
+				 "%-7s %d %d %lld (%lld%%)\n",
 				 mode->name,
 				 stat->entry_count,
 				 stat->cancel_count,

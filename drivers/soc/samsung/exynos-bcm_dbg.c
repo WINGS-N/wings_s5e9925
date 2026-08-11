@@ -157,9 +157,8 @@ int exynos_bcm_dbg_ipc_send_data(enum exynos_bcm_dbg_ipc_type ipc_type,
 EXPORT_SYMBOL(exynos_bcm_dbg_ipc_send_data);
 
 #if defined(CONFIG_EXYNOS_ADV_TRACER) || defined(CONFIG_EXYNOS_ADV_TRACER_MODULE)
-static int adv_tracer_bcm_dbg_handler(struct adv_tracer_ipc_cmd *cmd, unsigned int len)
+static void adv_tracer_bcm_dbg_handler(struct adv_tracer_ipc_cmd *cmd, unsigned int len)
 {
-	return 0;
 }
 
 static int exynos_bcm_dbg_ipc_channel_request(struct exynos_bcm_dbg_data *data)
@@ -167,7 +166,7 @@ static int exynos_bcm_dbg_ipc_channel_request(struct exynos_bcm_dbg_data *data)
 	int ret = 0;
 
 	ret = adv_tracer_ipc_request_channel(data->ipc_node,
-				(ipc_callback)adv_tracer_bcm_dbg_handler,
+				adv_tracer_bcm_dbg_handler,
 				&data->ipc_ch_num, &data->ipc_size);
 	if (ret) {
 		BCM_ERR("%s: adv tracer request channel is failed\n", __func__);
@@ -3835,7 +3834,8 @@ static ssize_t show_bcm_bw(struct device *dev,
 
 	mutex_lock(&bcm_bw_lock);
 	for (i = 0; i < bcm_bw->num_ip; i++)
-		count += snprintf(buf + count, PAGE_SIZE, "%u, %u, %llu, %llu, %llu, %llu\n",
+		count += scnprintf(buf + count, PAGE_SIZE - count,
+				"%llu, %u, %llu, %llu, %llu, %llu\n",
 				bcm_bw->bw_data[i].seq_no,
 				bcm_bw->ip_idx[i],
 				bcm_bw->bw_data[i].dump_time, bcm_bw->bw_data[i].ccnt,
