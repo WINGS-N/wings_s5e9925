@@ -12,6 +12,8 @@
 #include <linux/sched/debug.h>
 #include <linux/sched/task_stack.h>
 #include <linux/stacktrace.h>
+#include <linux/freezer.h>
+#include <linux/panic_notifier.h>
 #include <linux/context_tracking.h>
 #include <linux/nmi.h>
 #include <linux/init_task.h>
@@ -147,7 +149,7 @@ static void dbg_snapshot_backtrace_start(unsigned long pc, unsigned long lr,
 				"$** *** *** *** *** *** *** *** "
 				"Fatal *** *** *** *** *** *** *** **$\n");
 	curr_idx += scnprintf(vaddr + curr_idx, size - curr_idx,
-				"%s Log Time:[%s %s %d %02d:%02d:%02d UTC %d][%lu.%06lu]\n",
+				"%s Log Time:[%s %s %d %02d:%02d:%02d UTC %d][%llu.%06llu]\n",
 				(regs == NULL) ? "Panic" : "Exception",
 				dbg_snapshot_wday_to_string(tm.tm_wday),
 				dbg_snapshot_mon_to_string(tm.tm_mon),
@@ -157,8 +159,8 @@ static void dbg_snapshot_backtrace_start(unsigned long pc, unsigned long lr,
 		struct die_args *args = (struct die_args *)data;
 
 		curr_idx += scnprintf(vaddr + curr_idx, size - curr_idx,
-					"Internal error: %s: %x\n\n",
-					args->str, args->err);
+					"Internal error: %s: %lx\n\n",
+					args->str, (unsigned long)args->err);
 	} else {
 		curr_idx += scnprintf(vaddr + curr_idx, size - curr_idx,
 					"Kernel panic - not syncing %s\n\n",
@@ -551,7 +553,7 @@ static void dbg_snapshot_dump_one_task_info(struct task_struct *tsk, bool is_mai
 	}
 
 	wchan = dbg_snapshot_get_wchan(tsk);
-	snprintf(symname, KSYM_NAME_LEN, "%ps", wchan);
+	snprintf(symname, KSYM_NAME_LEN, "%ps", (void *)wchan);
 
 	/*
 	 * kick watchdog to prevent unexpected reset during panic sequence
@@ -752,11 +754,11 @@ static void _dbg_snapshot_ecc_dump(bool call_panic)
 		msg = erxstatus_el1.field.Valid ? "Error" : "NO Error";
 
 		n = scnprintf(errbuf + n, sizeof(errbuf) - n,
-			"%03s: %08s: [NUM:%d][ERXSTATUS_EL1:%#016x]\n",
+			"%3s: %8s: [NUM:%d][ERXSTATUS_EL1:%#016llx]\n",
 			ecc_sel_str[i] ? ecc_sel_str[i] : "", msg, i, erxstatus_el1.reg);
 #if IS_ENABLED(CONFIG_SEC_DEBUG_AUTO_COMMENT)
 		scnprintf(msg_selstatus, sizeof(msg_selstatus),
-			"%3s status:0x%08lx",
+			"%3s status:0x%08llx",
 			ecc_sel_str[i] ? ecc_sel_str[i] : "",
 			erxstatus_el1.reg);
 #endif
