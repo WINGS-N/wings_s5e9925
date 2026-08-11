@@ -16,6 +16,7 @@ _PRINT_HELP()
     echo "-k, --ksu              Include KernelSU Next"
     echo "-r, --recovery         Compile kernel for an Android Recovery"	
     echo "-p, --permissive       Force SELinux status to permissive and add superuser driver, DO NOT USE UNLESS A DEV!"
+    echo "-b, --bringup          Apply bringup.config: disables subsystems not yet ported to 6.1"
 }
 
 MODEL=""
@@ -23,6 +24,7 @@ FRAGMENTS=""
 KSU=false
 PERMISSIVE=false
 RECOVERY=false
+BRINGUP=false
 
 while [[ $# -gt 0 ]]; do
     if [[ "$1" == "-m" ]] || [[ "$1" == "--model" ]]; then
@@ -35,6 +37,8 @@ while [[ $# -gt 0 ]]; do
         PERMISSIVE=true
     elif [[ "$1" == "-r" ]] || [[ "$1" == "--recovery" ]]; then
         RECOVERY=true
+    elif [[ "$1" == "-b" ]] || [[ "$1" == "--bringup" ]]; then
+        BRINGUP=true
     else
         _PRINT_HELP
         exit 1
@@ -97,6 +101,11 @@ if $PERMISSIVE; then
     FRAGMENTS+="debug.config "
 fi
 
+# Last, so that its disables win over every other fragment
+if $BRINGUP; then
+    FRAGMENTS+="bringup.config "
+fi
+
 if [[ -d "$(pwd)/build/out/$MODEL" ]]; then
     rm -rf "build/out/$MODEL"
 fi
@@ -124,6 +133,13 @@ BUILD_KERNEL() {
 
     echo -n "Permissive: "
     if $PERMISSIVE; then
+        echo "Yes"
+    else
+        echo "No"
+    fi
+
+    echo -n "Bringup: "
+    if $BRINGUP; then
         echo "Yes"
     else
         echo "No"
