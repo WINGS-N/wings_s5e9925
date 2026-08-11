@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0
+
+obj-y	+= samsung/
+
+# drivers/samsung/Makefile covers misc/ and pm/ but not debug/. In the vendor
+# tree that entry is appended straight to drivers/Makefile by Samsung's build
+# tool; keep it here instead, so that the common Makefile needs exactly one
+# line for the whole variant layer.
+obj-y	+= samsung/debug/

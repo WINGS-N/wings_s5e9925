@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0
+
+source "drivers/samsung/Kconfig"
+
+# drivers/samsung/Kconfig sources misc/ and pm/ but not debug/. In the vendor
+# tree that entry is appended straight to drivers/Kconfig by Samsung's build
+# tool; keep it here instead, so that the common Kconfig needs exactly one
+# line for the whole variant layer.
+source "drivers/samsung/debug/Kconfig"
