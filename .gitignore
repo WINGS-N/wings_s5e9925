@@ -171,3 +171,8 @@ sphinx_*/
 # Android ABI build files
 abi_gki_protected_exports
 all_kmi_symbols
+
+# Device image build output and the prebuilt compiler
+build/out
+toolchain/
+scripts/crypto/__pycache__/
