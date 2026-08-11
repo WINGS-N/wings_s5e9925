@@ -440,6 +440,14 @@ config CLKSRC_EXYNOS_MCT
 	help
 	  Support for Multi Core Timer controller on Exynos SoCs.
 
+config CLKSRC_EXYNOS_MCT_V2
+	tristate "Exynos multi core timer (ver 2) driver"
+	depends on ARM || ARM64
+	help
+	  Support for the second generation of the Multi Core Timer
+	  controller, found on Exynos SoCs from Exynos2100 on. It has a
+	  different register layout than the driver above.
+
 config CLKSRC_SAMSUNG_PWM
 	bool "PWM timer driver for Samsung S3C, S5P" if COMPILE_TEST
 	depends on HAS_IOMEM
