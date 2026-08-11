@@ -11,7 +11,8 @@
 #include <linux/crypto.h>
 #include <linux/ctype.h>
 #include <crypto/hash.h>
-#include <crypto/sha.h>
+#include <crypto/sha1.h>
+#include <crypto/sha2.h>
 
 struct sdesc {
 	struct shash_desc shash;

@@ -106,7 +106,7 @@ static unsigned int ipc_poll(struct file *filp, struct poll_table_struct *wait)
 			else /* wq is waken up without rx, return for wait */
 				return 0;
 		}
-		/* fall through, if sim_state has been changed */
+		fallthrough;  /* if sim_state has been changed */
 	case STATE_CRASH_EXIT:
 	case STATE_CRASH_RESET:
 	case STATE_NV_REBUILDING:
@@ -127,6 +127,7 @@ static unsigned int ipc_poll(struct file *filp, struct poll_table_struct *wait)
 		if ((iod->ch == EXYNOS_CH_ID_CPLOG && ld->protocol == PROTOCOL_SIT)
 			|| iod->ch == SIPC_CH_ID_CASS)
 			return POLLHUP;
+		fallthrough;
 	default:
 		break;
 	}

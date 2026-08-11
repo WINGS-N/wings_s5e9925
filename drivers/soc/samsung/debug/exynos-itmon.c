@@ -10,6 +10,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/kernel.h>
 #include <linux/device.h>
 #include <linux/module.h>
@@ -1895,7 +1896,7 @@ static ssize_t timeout_show(struct device *dev,
 		for_each_set_bit(bit, &vec, group->nodesize) {
 			if (node[bit].type == S_NODE && node[bit].tmout_enabled) {
 				n += scnprintf(buf + n, PAGE_SIZE - n,
-					"%-12s : 0x%08X, timeout : %x\n",
+					"%-12s : 0x%08llX, timeout : %x\n",
 					node[bit].name, node[bit].phy_regs,
 					readl_relaxed(node[bit].regs + offset + REG_DBG_CTL));
 			}
