@@ -3,6 +3,10 @@
 # Samsung Clock specific Makefile
 #
 
+# The composite controller defines samsung_clk_init(), samsung_clk_save() and
+# three more of the same names as the framework below, so the two are
+# alternatives: one describes the clock tree in C, the other asks CAL for it.
+ifndef CONFIG_COMPOSITE_CLK_SAMSUNG
 obj-$(CONFIG_COMMON_CLK)	+= clk.o clk-pll.o clk-cpu.o
 obj-$(CONFIG_EXYNOS_3250_COMMON_CLK)	+= clk-exynos3250.o
 obj-$(CONFIG_EXYNOS_4_COMMON_CLK)	+= clk-exynos4.o
@@ -28,3 +32,20 @@ obj-$(CONFIG_S3C2443_COMMON_CLK)+= clk-s3c2443.o
 obj-$(CONFIG_S3C64XX_COMMON_CLK)	+= clk-s3c64xx.o
 obj-$(CONFIG_S5PV210_COMMON_CLK)	+= clk-s5pv210.o clk-s5pv210-audss.o
 obj-$(CONFIG_TESLA_FSD_COMMON_CLK)	+= clk-fsd.o
+endif
+
+obj-$(CONFIG_COMPOSITE_CLK_SAMSUNG)	+= clk_exynos.o
+ifdef CONFIG_SOC_S5E8825
+clk_exynos-$(CONFIG_COMPOSITE_CLK_SAMSUNG)	+= clk-s5e8825.o
+else
+ifdef CONFIG_SOC_S5E9925_EVT0
+clk_exynos-$(CONFIG_COMPOSITE_CLK_SAMSUNG)	+= clk-s5e9925_evt0.o
+else
+ifdef CONFIG_SOC_S5E9925
+clk_exynos-$(CONFIG_COMPOSITE_CLK_SAMSUNG)	+= clk-s5e9925.o
+else
+clk_exynos-$(CONFIG_COMPOSITE_CLK_SAMSUNG)	+= clk-exynos2100.o
+endif
+endif
+endif
+clk_exynos-$(CONFIG_COMPOSITE_CLK_SAMSUNG)	+= composite.o

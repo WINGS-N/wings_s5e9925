@@ -13,6 +13,15 @@ config COMMON_CLK_SAMSUNG
 	select EXYNOS_ARM64_COMMON_CLK if ARM64 && ARCH_EXYNOS
 	select TESLA_FSD_COMMON_CLK if ARM64 && ARCH_TESLA_FSD
 
+config COMPOSITE_CLK_SAMSUNG
+	tristate "Samsung Exynos composite clock controller support"
+	depends on COMMON_CLK_SAMSUNG && CAL_IF
+	help
+	  Support for the clock controller of the Exynos SoCs that take their
+	  clock tree from CAL instead of tables in C. It replaces the common
+	  Samsung clock framework rather than extending it; the two define the
+	  same symbols and cannot be built together.
+
 config S3C64XX_COMMON_CLK
 	bool "Samsung S3C64xx clock controller support" if COMPILE_TEST
 	depends on COMMON_CLK_SAMSUNG
