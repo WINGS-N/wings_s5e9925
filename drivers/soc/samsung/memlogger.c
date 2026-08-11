@@ -12,6 +12,7 @@
  * GNU General Public License for more details.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -445,7 +446,7 @@ int memlog_write(struct memlog_obj *obj, int log_level,
 				MEMLOG_STRING_BUF_SIZE - 1, &pos);
 		if (pos < MEMLOG_STRING_BUF_SIZE) {
 			((char *)prvobj->string_buf)[pos] = 0;
-			dev_err(prvdesc->dev, "%s", prvobj->string_buf);
+			dev_err(prvdesc->dev, "%s", (char *)prvobj->string_buf);
 		} else {
 			dev_err(prvdesc->dev, "%s: to string err\n", __func__);
 		}
@@ -554,7 +555,7 @@ int memlog_write_array(struct memlog_obj *obj, int log_level, void *src)
 					MEMLOG_STRING_BUF_SIZE - 1, &pos);
 		if (pos < MEMLOG_STRING_BUF_SIZE) {
 			((char *)prvobj->string_buf)[pos] = 0;
-			dev_err(prvdesc->dev, "%s", prvobj->string_buf);
+			dev_err(prvdesc->dev, "%s", (char *)prvobj->string_buf);
 		} else {
 			dev_err(prvdesc->dev, "%s: to string err\n", __func__);
 		}
@@ -1775,6 +1776,7 @@ static void _memlog_free(struct memlog_obj_prv *prvobj, bool under_creation)
 	switch (type) {
 	case MEMLOG_TYPE_DUMP:
 		iounmap(prvobj->base_ptr);
+		fallthrough;
 	case MEMLOG_TYPE_DEFAULT:
 	case MEMLOG_TYPE_ARRAY:
 	case MEMLOG_TYPE_STRING:
@@ -1934,6 +1936,7 @@ static struct memlog_obj *_memlog_alloc(struct memlog *desc, size_t size,
 			goto out;
 		}
 		prvobj->dump_paddr = paddr;
+		fallthrough;
 	case MEMLOG_TYPE_DEFAULT:
 	case MEMLOG_TYPE_ARRAY:
 	case MEMLOG_TYPE_STRING:
@@ -2446,6 +2449,7 @@ void memlog_free(struct memlog_obj *obj)
 	switch (type) {
 	case MEMLOG_TYPE_ARRAY:
 		kfree(prvobj->struct_name);
+		fallthrough;
 	case MEMLOG_TYPE_DUMP:
 	case MEMLOG_TYPE_DEFAULT:
 	case MEMLOG_TYPE_STRING:
@@ -3433,13 +3437,13 @@ static void memlog_bl_write_base_addr(struct device *dev)
 
 	ret = of_property_read_u32(bl_node, "samsung,bl-base", &base);
 	if (ret) {
-		dev_info(dev, "%s: fail to find base node\n");
+		dev_info(dev, "%s: fail to find base node\n", __func__);
 		goto out;
 	}
 
 	ret = of_property_read_u32(bl_node, "samsung,bl-offset", &offset);
 	if (ret) {
-		dev_info(dev, "%s: fail to find offset node\n");
+		dev_info(dev, "%s: fail to find offset node\n", __func__);
 		goto out;
 	}
 

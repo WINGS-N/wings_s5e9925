@@ -638,10 +638,12 @@ static inline int cpu_overutilized(int cpu)
 	return (capacity_cpu(cpu) * 1024) < (ml_cpu_util(cpu) * 1280);
 }
 
-static inline struct task_struct *task_of(struct sched_entity *se)
-{
-	return container_of(se, struct task_struct, se);
-}
+/*
+ * task_of() and cfs_rq_of() used to be private to the scheduler's fair.c
+ * and were duplicated here; 6.1 moved them into kernel/sched/sched.h,
+ * which this header is always included after. Samsung's own 6.1 tree
+ * dropped both copies for the same reason.
+ */
 
 static inline struct sched_entity *get_task_entity(struct sched_entity *se)
 {
@@ -655,15 +657,6 @@ static inline struct sched_entity *get_task_entity(struct sched_entity *se)
 #endif
 
 	return se;
-}
-
-static inline struct cfs_rq *cfs_rq_of(struct sched_entity *se)
-{
-#ifdef CONFIG_FAIR_GROUP_SCHED
-	return se->cfs_rq;
-#else
-	return &task_rq(task_of(se))->cfs;
-#endif
 }
 
 static inline bool is_dst_allowed(struct task_struct *p, int cpu)
