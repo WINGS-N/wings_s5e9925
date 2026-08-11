@@ -36,6 +36,34 @@
 #include <linux/gpio/consumer.h>
 #include <linux/of_gpio.h>
 
+/*
+ * sec_get_task_exe_file() lost its EXPORT_SYMBOL, and so did get_mm_exe_file(),
+ * so neither is reachable from a module in 6.1. The logic is reproduced here
+ * from primitives that are: task_lock(), rcu_dereference() and the
+ * get_file_rcu() macro in <linux/fs.h>. Kernel threads borrow an mm and are
+ * skipped, exactly as the original did. The caller still owns the reference
+ * and must fput() it.
+ */
+static struct file *sec_get_task_exe_file(struct task_struct *task)
+{
+	struct file *exe_file = NULL;
+	struct mm_struct *mm;
+
+	task_lock(task);
+	mm = task->mm;
+	if (mm && !(task->flags & PF_KTHREAD)) {
+		rcu_read_lock();
+		exe_file = rcu_dereference(mm->exe_file);
+		if (exe_file && !get_file_rcu(exe_file))
+			exe_file = NULL;
+		rcu_read_unlock();
+	}
+	task_unlock(task);
+
+	return exe_file;
+}
+
+
 #define SSP_RET_OK		0
 #define SSP_RET_FAIL		-1
 #define SSP_RET_BUSY		0x20010	/* defined at LDFW */
@@ -158,7 +186,7 @@ static int exynos_ssp_get_path(struct device *dev, struct task_struct *task, cha
 		return -ENOMEM;
 	}
 
-	exe_file = get_task_exe_file(task);
+	exe_file = sec_get_task_exe_file(task);
 	if (!exe_file) {
 		ret = -ENOENT;
 		ssp_err(dev, "%s: fail to get_task_exe_file.\n", __func__);

@@ -131,6 +131,9 @@
 #define DWC3_GPRTBIMAP_FS0	0xc188
 #define DWC3_GPRTBIMAP_FS1	0xc18c
 #define DWC3_GUCTL2		0xc19c
+/* Vendor code drives GUCTL3; ACK 6.1 does not name the register. */
+#define DWC3_GUCTL3_RETRYDISABLE	BIT(16)
+
 
 #define DWC3_VER_NUMBER		0xc1a0
 #define DWC3_VER_TYPE		0xc1a4
@@ -523,6 +526,11 @@
 #define DWC3_DSTS_SUPERSPEED		(4 << 0)
 #define DWC3_DSTS_HIGHSPEED		(0 << 0)
 #define DWC3_DSTS_FULLSPEED		BIT(0)
+/*
+ * dwc3 does not report low speed in device mode, so 6.1 stopped naming this
+ * encoding. The value is a hardware constant and vendor code still tests it.
+ */
+#define DWC3_DSTS_LOWSPEED		(2 << 0)
 
 /* Device Generic Command Register */
 #define DWC3_DGCMD_SET_LMP		0x01
