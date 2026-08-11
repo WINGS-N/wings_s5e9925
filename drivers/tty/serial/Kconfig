@@ -278,6 +278,30 @@ config SERIAL_SAMSUNG_CONSOLE
 	  your boot loader about how to pass options to the kernel at
 	  boot time.)
 
+config S3C_LOWLEVEL_UART_PORT
+	int "S3C UART to use for low-level messages"
+	default 0
+	help
+	  Choice of which UART port to use for the low-level messages, such
+	  as the `Uncompressing...` at start time. The port must have been
+	  initialised by the boot-loader before use.
+
+config SERIAL_EXYNOS
+	tristate "Exynos SoC serial support"
+	depends on ARCH_EXYNOS
+	select SERIAL_CORE
+	help
+	  Support for the on-chip UARTs on the Samsung Exynos series SoCs.
+	  Unlike the driver above it knows about the clock gating and the
+	  power modes of the newer Exynos UARTs.
+
+config SERIAL_EXYNOS_UARTS
+	int
+	depends on SERIAL_EXYNOS
+	default 16
+	help
+	  Number of UART ports the Exynos serial driver provides.
+
 config SERIAL_TEGRA
 	tristate "NVIDIA Tegra20/30 SoC serial controller"
 	depends on (ARCH_TEGRA && TEGRA20_APB_DMA) || COMPILE_TEST
