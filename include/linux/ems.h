@@ -94,8 +94,8 @@ extern int ecs_request(char *name, const struct cpumask *mask);
 extern int sysbusy_register_notifier(struct notifier_block *nb);
 extern int sysbusy_unregister_notifier(struct notifier_block *nb);
 #else
-static inline void stt_acquire_gmc_boost(int step, int cnt) { }
-static inline void stt_release_gmc_boost(void) { }
+static inline void stt_acquire_gmc_flag(int step, int cnt) { }
+static inline void stt_release_gmc_flag(void) { }
 static inline int emstune_get_cur_mode(void) { return -1; }
 static inline int emstune_get_cur_level(void) { return -1; }
 static inline void emstune_update_request(struct emstune_mode_request *req, s32 new_value) { }
