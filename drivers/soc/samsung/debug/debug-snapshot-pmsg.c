@@ -130,6 +130,7 @@ static int dbg_snapshot_hook_pmsg(const char __user *buf, size_t count)
 			logger.len = pmsg_header->len;
 			break;
 		}
+		fallthrough;
 	default:
 		dbg_snapshot_combine_pmsg(buffer, count, LOGGER_LEVEL_TEXT);
 		break;

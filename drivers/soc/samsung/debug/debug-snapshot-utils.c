@@ -149,7 +149,7 @@ static void dbg_snapshot_backtrace_start(unsigned long pc, unsigned long lr,
 				"$** *** *** *** *** *** *** *** "
 				"Fatal *** *** *** *** *** *** *** **$\n");
 	curr_idx += scnprintf(vaddr + curr_idx, size - curr_idx,
-				"%s Log Time:[%s %s %d %02d:%02d:%02d UTC %d][%llu.%06llu]\n",
+				"%s Log Time:[%s %s %d %02d:%02d:%02d UTC %d][%llu.%06lu]\n",
 				(regs == NULL) ? "Panic" : "Exception",
 				dbg_snapshot_wday_to_string(tm.tm_wday),
 				dbg_snapshot_mon_to_string(tm.tm_mon),
