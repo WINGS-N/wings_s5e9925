@@ -135,7 +135,7 @@ static ssize_t show_asv_g_spec(int id, enum spec_volt_type type,
 			}
 		}
 		if (j == num_lv) {
-			pr_err("%s: There has no frequency %d on %d domain\n", __func__,
+			pr_err("%s: There has no frequency %d on %s domain\n", __func__,
 					vtyp_freq, get_domain_name(id));
 			goto out;
 		}
