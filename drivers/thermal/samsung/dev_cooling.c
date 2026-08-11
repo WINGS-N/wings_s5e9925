@@ -24,11 +24,14 @@
 #include <linux/err.h>
 #include <linux/slab.h>
 #include <soc/samsung/dev_cooling.h>
-#include <soc/samsung/debug-snapshot.h>
+#include <soc/samsung/exynos/debug-snapshot.h>
 #include <soc/samsung/exynos_pm_qos.h>
 #include <soc/samsung/ect_parser.h>
 
 #include "../thermal_core.h"
+
+#include "exynos_tmu.h"
+#include "exynos_acpm_tmu.h"
 /**
  * struct dev_cooling_device - data for cooling device with dev
  * @id: unique integer value corresponding to each dev_cooling_device
@@ -46,18 +49,58 @@
  * dev_cooling_device registered. In order to prevent corruption of this a
  * mutex lock cooling_dev_lock is used.
  */
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#define	DOMAIN_NAME_LEN		4
+#endif
+
 struct dev_cooling_device {
 	int					id;
 	struct					thermal_cooling_device *cool_dev;
 	unsigned int				dev_state;
 	unsigned int				dev_val;
 	u32					max_state;
-	struct exynos_devfreq_opp_table		*freq_table;
+	struct dvfs_rate_volt			*freq_table;
 	struct exynos_pm_qos_request			thermal_pm_qos_max;
+	struct thermal_zone_device		*tz;
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	char					domain_name[DOMAIN_NAME_LEN];
+#endif
 };
 
 static DEFINE_MUTEX(cooling_dev_lock);
 static unsigned int dev_count;
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static void exynos_dev_cdev_register(struct dev_cooling_device *dev)
+{
+	int id, i, size;
+	struct thermal_instance *instance;
+	u32 name_data = 0;
+
+	id = dev->id;
+
+	exynos_acpm_tmu_set_device_cdev(id, DEV_CDEV_ID, 0, dev->cool_dev->id);
+	exynos_acpm_tmu_set_device_cdev(id, DEV_CDEV_TZ_ID, 0, dev->tz->id);
+	exynos_acpm_tmu_set_device_cdev(id, DEV_CDEV_MAX, 0, dev->max_state);
+
+	for (i = 0; i < dev->max_state; i++) {
+		exynos_acpm_tmu_set_device_cdev(id, DEV_CDEV_FREQ,
+				i, dev->freq_table[i].rate);
+	}
+
+	for (i = 0; i < 4; i++)
+		name_data |= dev->domain_name[i] << (i * 8);
+	exynos_acpm_tmu_set_device_cdev(id, DEV_CDEV_NAME, 0, name_data);
+
+	size = of_thermal_get_ntrips(dev->tz);
+	for (i = 0; i < size; i++) {
+		instance = get_thermal_instance(dev->tz, dev->cool_dev, i);
+
+		if (instance)
+			exynos_thermal_instance_update(instance);
+	}
+}
+#endif
 
 /* dev cooling device callback functions are defined below */
 /**
@@ -94,10 +137,16 @@ static int dev_get_max_state(struct thermal_cooling_device *cdev,
 static int dev_get_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long *state)
 {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	struct dev_cooling_device *dev = cdev->devdata;
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_cdev_get_cur_state(cdev->id, state);
+#else
 	*state = dev->dev_state;
-
+#endif
 	return 0;
 }
 
@@ -120,8 +169,12 @@ static int dev_set_cur_state(struct thermal_cooling_device *cdev,
 		return 0;
 
 	dev->dev_state = (unsigned int)state;
-	dev->dev_val = dev->freq_table[state].freq;
-	dbg_snapshot_thermal(NULL, 0, cdev->type, dev->dev_val);
+	dev->dev_val = dev->freq_table[state].rate;
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+	dbg_snapshot_thermal(cdev->type, state,	dev->dev_val / 1000, 0);
+#else
+	dbg_snapshot_thermal(NULL, state, cdev->type, dev->dev_val);
+#endif
 	exynos_pm_qos_update_request(&dev->thermal_pm_qos_max, dev->dev_val);
 
 	return 0;
@@ -141,7 +194,7 @@ static int dev_cooling_get_level(struct thermal_cooling_device *cdev,
 	int i, level = dev->max_state - 1;
 
 	for (i = 0; i < dev->max_state; i++) {
-		if (dev->freq_table[i].freq <= value) {
+		if (dev->freq_table[i].rate <= value) {
 			level = i;
 			break;
 		}
@@ -150,8 +203,8 @@ static int dev_cooling_get_level(struct thermal_cooling_device *cdev,
 }
 
 
-static int parse_ect_cooling_level(struct thermal_cooling_device *cdev,
-				   char *tz_name)
+static struct thermal_zone_device*
+parse_ect_cooling_level(struct thermal_cooling_device *cdev, char *tz_name)
 {
 	struct thermal_instance *instance;
 	struct thermal_zone_device *tz;
@@ -207,7 +260,7 @@ static int parse_ect_cooling_level(struct thermal_cooling_device *cdev,
 			tz_name, i, temperature, freq, level);
 	}
 skip_ect:
-	return 0;
+	return tz;
 }
 
 /**
@@ -264,10 +317,19 @@ __dev_cooling_register(struct device_node *np, struct exynos_devfreq_data *data)
 		return cool_dev;
 	}
 
-	parse_ect_cooling_level(cool_dev, cooling_name);
+	dev->tz = parse_ect_cooling_level(cool_dev, cooling_name);
 
 	dev->cool_dev = cool_dev;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	if (of_property_read_string(np, "devfreq_domain_name", &name)) {
+		pr_err("%s: could not find devfreq_domain_name\n", __func__);
+		kfree(dev);
+		return ERR_PTR(-EINVAL);
+	}
+	strncpy(dev->domain_name, name, DOMAIN_NAME_LEN);
+	exynos_dev_cdev_register(dev);
+#endif
 	return cool_dev;
 }
 

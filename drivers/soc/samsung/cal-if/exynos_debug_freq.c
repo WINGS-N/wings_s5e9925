@@ -115,7 +115,7 @@ static struct table_domain *secdbg_get_suitable_freq_lb(unsigned int freq, int t
 	struct table_domain *eslot = table + tsize;
 
 	for (islot = table; islot < eslot; islot++) {
-		pr_debug("%s: [%d] freq: %u, table_main: %d, sub_val: %d\n",
+		pr_debug("%s: [%td] freq: %u, table_main: %d, sub_val: %d\n",
 				__func__, islot - table, freq, islot->main_freq, islot->sub_freq);
 
 		/* table must be descending order */
@@ -174,12 +174,12 @@ static void secdbg_freq_judge_skew(int type)
 void secdbg_freq_check(int type, unsigned long freq)
 {
 	if (!secdbg_freq_initialized) {
-		pr_err_once("%s: not initialized, type(%d)\n", type);
+		pr_err_once("%s: not initialized, type(%d)\n", __func__, type);
 		return;
 	}
 
 	if (type < 0 || type >= MAX_FREQ_DOMAIN) {
-		pr_err("%s: type(%d) not in range\n", type);
+		pr_err("%s: type(%d) not in range\n", __func__, type);
 		return;
 	}
 
@@ -249,27 +249,27 @@ static int secdbg_devfreq_init_domain(struct secdbg_skew_domain *domain,
 
 	ret = of_property_read_u32(dn, "dm-index", &domain->master_dm_id);
 	if (ret) {
-		pr_err("%s: no dm-index\n", __func__, ret);
+		pr_err("%s: no dm-index (%d)\n", __func__, ret);
 		return ret;
 	}
 
 	if (of_property_read_string(child, "master_dm_name", &domain->ect_name)) {
 		ret = of_property_read_string(dn, "devfreq_domain_name", &domain->ect_name);
 		if (ret) {
-			pr_err("%s: no devfreq_domain_name\n", __func__, ret);
+			pr_err("%s: no devfreq_domain_name (%d)\n", __func__, ret);
 			return ret;
 		}
 	}
 
 	ret = of_property_read_u32(child, "constraint_dm_type", &domain->slave_dm_id);
 	if (ret) {
-		pr_err("%s: no constraint_dm_type\n", __func__, ret);
+		pr_err("%s: no constraint_dm_type (%d)\n", __func__, ret);
 		return ret;
 	}
 
 	ret = of_property_read_u32(child, "constraint_type", &domain->constraint_type);
 	if (ret) {
-		pr_err("%s: no constraint_type\n", __func__, ret);
+		pr_err("%s: no constraint_type (%d)\n", __func__, ret);
 		return ret;
 	}
 
@@ -418,7 +418,7 @@ static void secdbg_freq_dt_init(void)
 	/* devfreq */
 	dp = of_find_compatible_node(NULL, NULL, "samsung,exynos-devfreq-root");
 	if (!dp) {
-		pr_notice("%s: no devfreq dt\n");
+		pr_notice("%s: no devfreq dt\n", __func__);
 		goto out;
 	}
 

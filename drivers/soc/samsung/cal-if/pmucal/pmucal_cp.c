@@ -233,7 +233,7 @@ void pmucal_smc_read(struct pmucal_seq *seq, int update)
 		cp_ctrl >>= 16;
 		cp_ctrl_low = cp_ctrl & 0xffff;
 	} else {
-		pr_err("%s%s: ERR! read Fail: %d\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
+		pr_err("%s%s: ERR! read Fail: %lu\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
 		return;
 	}
 
@@ -242,14 +242,14 @@ void pmucal_smc_read(struct pmucal_seq *seq, int update)
 		cp_ctrl >>= 16;
 		cp_ctrl_high = cp_ctrl & 0xffff;
 	} else {
-		pr_err("%s%s: ERR! read Fail: %d\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
+		pr_err("%s%s: ERR! read Fail: %lu\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
 		return;
 	}
 
 	if (update)
 		seq->value = (((cp_ctrl_high << 16) | cp_ctrl_low) & seq->mask);
 
-	pr_info("%s%s\t%s = 0x%08x\n", PMUCAL_PREFIX, "smc_read",
+	pr_info("%s%s\t%s = 0x%08lx\n", PMUCAL_PREFIX, "smc_read",
 			seq->sfr_name, ((cp_ctrl_high << 16) | cp_ctrl_low));
 }
 
@@ -282,7 +282,7 @@ void pmucal_smc_write(struct pmucal_seq *seq)
 			cp_ctrl >>= 16;
 			cp_ctrl_low = cp_ctrl & 0xffff;
 		} else {
-			pr_err("%s%s: ERR! read Fail: %d\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
+			pr_err("%s%s: ERR! read Fail: %lu\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
 			return;
 		}
 
@@ -291,7 +291,7 @@ void pmucal_smc_write(struct pmucal_seq *seq)
 			cp_ctrl >>= 16;
 			cp_ctrl_high = cp_ctrl & 0xffff;
 		} else {
-			pr_err("%s%s: ERR! read Fail: %d\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
+			pr_err("%s%s: ERR! read Fail: %lu\n", PMUCAL_PREFIX, __func__, cp_ctrl & 0xffff);
 			return;
 		}
 

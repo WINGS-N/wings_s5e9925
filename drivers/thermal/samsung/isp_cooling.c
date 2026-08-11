@@ -24,6 +24,7 @@
 #include <linux/slab.h>
 #include <linux/cpu.h>
 #include <soc/samsung/isp_cooling.h>
+#include <soc/samsung/exynos/debug-snapshot.h>
 
 #include <soc/samsung/tmu.h>
 #if defined(CONFIG_ECT) || defined(CONFIG_ECT_MODULE)
@@ -31,6 +32,7 @@
 #endif
 #include "exynos_tmu.h"
 #include "../thermal_core.h"
+#include "exynos_acpm_tmu.h"
 
 /**
  * struct isp_cooling_device - data for cooling device with isp
@@ -53,6 +55,7 @@ struct isp_cooling_device {
 	struct thermal_cooling_device *cool_dev;
 	unsigned int isp_state;
 	unsigned int isp_val;
+	struct thermal_zone_device *tz;
 };
 static DEFINE_IDR(isp_idr);
 static DEFINE_MUTEX(cooling_isp_lock);
@@ -194,6 +197,38 @@ static int get_property(unsigned int isp, unsigned long input,
 	return -EINVAL;
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static void exynos_isp_cdev_register(struct isp_cooling_device *isp_cdev)
+{
+	int id, ret, size, i;
+	unsigned long fps;
+	unsigned int num_level;
+	struct thermal_instance *instance;
+
+	id = isp_cdev->id;
+
+	exynos_acpm_tmu_set_isp_cdev(id, ISP_CDEV_ID, 0, isp_cdev->cool_dev->id);
+	exynos_acpm_tmu_set_isp_cdev(id, ISP_CDEV_TZ_ID, 0, isp_cdev->tz->id);
+
+	ret = get_property(0, 0, &num_level, GET_MAXL);
+	if (ret)
+		return;
+
+	for (i = 0; i < num_level; i++) {
+		fps = isp_fps_table[i].fps;
+		exynos_acpm_tmu_set_isp_cdev(id, ISP_CDEV_FPS, i, fps);
+	}
+
+	size = of_thermal_get_ntrips(isp_cdev->tz);
+	for (i = 0; i < size; i++) {
+		instance = get_thermal_instance(isp_cdev->tz,
+				isp_cdev->cool_dev, i);
+		if (instance)
+			exynos_thermal_instance_update(instance);
+	}
+}
+#endif
+
 /**
  * isp_cooling_get_level - for a give isp, return the cooling level.
  * @isp: isp for which the level is required
@@ -226,14 +261,14 @@ EXPORT_SYMBOL_GPL(isp_cooling_get_level);
  *
  * Return: The matched fps value on success or ISP_FPS_INVALID otherwise.
  */
-unsigned long isp_cooling_get_fps(unsigned int isp, unsigned long level)
+int isp_cooling_get_fps(unsigned int isp, unsigned long level)
 {
 	unsigned int val;
 
 	if (get_property(isp, level, &val, GET_FPS))
 		return ISP_FPS_INVALID;
 
-	return (unsigned long)val;
+	return (int)val;
 }
 EXPORT_SYMBOL_GPL(isp_cooling_get_fps);
 
@@ -302,9 +337,16 @@ static int isp_get_max_state(struct thermal_cooling_device *cdev,
 static int isp_get_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long *state)
 {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	struct isp_cooling_device *isp_device = cdev->devdata;
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_cdev_get_cur_state(cdev->id, state);
+#else
 	*state = isp_device->isp_state;
+#endif
 
 	return 0;
 }
@@ -324,6 +366,11 @@ static int isp_set_cur_state(struct thermal_cooling_device *cdev,
 {
 	struct isp_cooling_device *isp_device = cdev->devdata;
 
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+	dbg_snapshot_thermal(cdev->type, state, isp_cooling_get_fps(0, state), 0);
+#else
+	dbg_snapshot_thermal(NULL, state, cdev->type, isp_cooling_get_fps(0, state));
+#endif
 	return isp_apply_cooling(isp_device, state);
 }
 
@@ -340,8 +387,8 @@ int exynos_tmu_isp_add_notifier(struct notifier_block *n)
 }
 EXPORT_SYMBOL_GPL(exynos_tmu_isp_add_notifier);
 
-static int parse_ect_cooling_level(struct thermal_cooling_device *cdev,
-				   char *tz_name)
+static struct thermal_zone_device*
+parse_ect_cooling_level(struct thermal_cooling_device *cdev, char *tz_name)
 {
 	struct thermal_instance *instance;
 	struct thermal_zone_device *tz;
@@ -397,7 +444,7 @@ static int parse_ect_cooling_level(struct thermal_cooling_device *cdev,
 			tz_name, i, temperature, freq, level);
 	}
 skip_ect:
-	return 0;
+	return tz;
 }
 
 /**
@@ -444,10 +491,14 @@ __isp_cooling_register(struct device_node *np,
 		return cool_dev;
 	}
 
-	parse_ect_cooling_level(cool_dev, "ISP");
+	isp_dev->tz = parse_ect_cooling_level(cool_dev, "ISP");
 
 	isp_dev->cool_dev = cool_dev;
 	isp_dev->isp_state = 0;
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_isp_cdev_register(isp_dev);
+#endif
 	mutex_lock(&cooling_isp_lock);
 
 	isp_dev_count++;
@@ -456,24 +507,6 @@ __isp_cooling_register(struct device_node *np,
 
 	return cool_dev;
 }
-
-/**
- * isp_cooling_register - function to create isp cooling device.
- * @clip_isp: cpumask of gpus where the fps constraints will happen.
- *
- * This interface function registers the isp cooling device with the name
- * "thermal-isp-%x". This api can support multiple instances of isp
- * cooling devices.
- *
- * Return: a valid struct thermal_cooling_device pointer on success,
- * on failure, it returns a corresponding ERR_PTR().
- */
-struct thermal_cooling_device *
-isp_cooling_register(const struct cpumask *clip_isp)
-{
-	return __isp_cooling_register(NULL, clip_isp);
-}
-EXPORT_SYMBOL_GPL(isp_cooling_register);
 
 /**
  * of_isp_cooling_register - function to create isp cooling device.
@@ -498,30 +531,6 @@ of_isp_cooling_register(struct device_node *np,
 	return __isp_cooling_register(np, clip_isp);
 }
 EXPORT_SYMBOL_GPL(of_isp_cooling_register);
-
-/**
- * isp_cooling_unregister - function to remove isp cooling device.
- * @cdev: thermal cooling device pointer.
- *
- * This interface function unregisters the "thermal-isp-%x" cooling device.
- */
-void isp_cooling_unregister(struct thermal_cooling_device *cdev)
-{
-	struct isp_cooling_device *isp_dev;
-
-	if (!cdev)
-		return;
-
-	isp_dev = cdev->devdata;
-	mutex_lock(&cooling_isp_lock);
-	isp_dev_count--;
-	mutex_unlock(&cooling_isp_lock);
-
-	thermal_cooling_device_unregister(isp_dev->cool_dev);
-	release_idr(&isp_idr, isp_dev->id);
-	kfree(isp_dev);
-}
-EXPORT_SYMBOL_GPL(isp_cooling_unregister);
 
 /**
  * isp_cooling_table_init - function to make ISP fps throttling table.

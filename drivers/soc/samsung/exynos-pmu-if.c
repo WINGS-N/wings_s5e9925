@@ -209,6 +209,7 @@ int exynos_check_cp_status(void)
 
 	return val;
 }
+EXPORT_SYMBOL_GPL(exynos_check_cp_status);
 #endif
 
 #if 0 // Not used node.

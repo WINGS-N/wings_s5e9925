@@ -42,14 +42,17 @@
 #include <linux/slab.h>
 #include <linux/debugfs.h>
 #include <uapi/linux/sched/types.h>
-#include <soc/samsung/debug-snapshot.h>
-#include <soc/samsung/debug-snapshot-log.h>
+#include <soc/samsung/exynos/debug-snapshot.h>
+#include <soc/samsung/exynos/debug-snapshot-log.h>
 #include <soc/samsung/tmu.h>
 #include <soc/samsung/ect_parser.h>
-#include <soc/samsung/exynos-mcinfo.h>
+#include <soc/samsung/exynos/exynos-mcinfo.h>
 #include <soc/samsung/cal-if.h>
 #include <linux/pm_qos.h>
+#if IS_ENABLED(CONFIG_ARM_FREQ_QOS_TRACER)
 #include <soc/samsung/freq-qos-tracer.h>
+#endif
+#include <soc/samsung/exynos-cpupm.h>
 #include <linux/pm_opp.h>
 
 #include "exynos_tmu.h"
@@ -58,14 +61,25 @@
 #include "exynos_acpm_tmu.h"
 #include <soc/samsung/exynos-pmu-if.h>
 #endif
+#if IS_ENABLED(CONFIG_EXYNOS_CPUHP)
 #include <soc/samsung/exynos-cpuhp.h>
+#endif
+#if IS_ENABLED(CONFIG_SCHED_EMS)
 #include <linux/ems.h>
+#endif
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/thermal_exynos.h>
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
+#endif
+
 #if IS_ENABLED(CONFIG_SEC_PM)
+#if IS_ENABLED(CONFIG_DRV_SAMSUNG)
 #include <linux/sec_class.h>
+#endif
 
 static int exynos_tmu_sec_pm_init(void);
 static void exynos_tmu_show_curr_temp(void);
@@ -75,6 +89,8 @@ static void exynos_tmu_show_curr_temp_work(struct work_struct *work);
 
 static DECLARE_DELAYED_WORK(tmu_log_work, exynos_tmu_show_curr_temp_work);
 static int tmu_log_work_canceled;
+
+static int tmu_sec_pm_init_done;
 #endif /* CONFIG_SEC_PM */
 
 #define EXYNOS_GPU_THERMAL_ZONE_ID		(3)
@@ -123,9 +139,23 @@ static inline s64 div_frac(s64 x, s64 y)
 {
 	return div_s64(x << FRAC_BITS, y);
 }
+/* list of multiple instance for each thermal sensor */
+static LIST_HEAD(dtm_dev_list);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static u32 callback_state[NOTI_STATUS_DATA_NUM];
+
+struct exynos_esca_tmu_callback {
+	int id;
+	struct kthread_worker worker;
+	struct kthread_work work;
+	unsigned int cmd[4];
+};
+struct exynos_esca_tmu_callback esca_tmu_cb;
+static int exynos_tmu_idle_ip_index;
+#else
 struct kthread_worker hotplug_worker;
-static void exynos_throttle_cpu_hotplug(struct kthread_work *work);
+#endif
 
 #if IS_ENABLED(CONFIG_EXYNOS_ACPM_THERMAL)
 static struct acpm_tmu_cap cap;
@@ -146,6 +176,356 @@ static bool suspended;
 static DEFINE_MUTEX (thermal_suspend_lock);
 #endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+void exynos_thermal_instance_update(struct thermal_instance *instance)
+{
+	exynos_acpm_tmu_instance_update(instance->cdev->id, instance->trip,
+			INSTANCE_CDEV_ID, instance->cdev->id);
+	exynos_acpm_tmu_instance_update(instance->cdev->id, instance->trip,
+			INSTANCE_TZ_ID, instance->tz->id);
+	exynos_acpm_tmu_instance_update(instance->cdev->id, instance->trip,
+			INSTANCE_UPPER, instance->upper);
+	exynos_acpm_tmu_instance_update(instance->cdev->id, instance->trip,
+			INSTANCE_LOWER, instance->lower);
+}
+EXPORT_SYMBOL_GPL(exynos_thermal_instance_update);
+#endif
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static struct exynos_tmu_data *exynos_tmu_get_data_from_id(int id)
+{
+	struct exynos_tmu_data *data = NULL;
+
+	list_for_each_entry(data, &dtm_dev_list, node)
+		if (data->id == id)
+			break;
+
+	return data;
+}
+
+#if IS_ENABLED(CONFIG_SCHED_EMS)
+void exynos_tmu_callback_hotplug(char cpuhp_name[], bool hotplug)
+{
+	struct exynos_tmu_data *data;
+	struct cpumask mask;
+
+	list_for_each_entry(data, &dtm_dev_list, node) {
+		if (!strncmp(data->tmu_name, cpuhp_name, 4))
+			break;
+	}
+	if (hotplug) {
+		cpumask_andnot(&mask, cpu_possible_mask, &data->cpu_domain);
+		ecs_request(data->cpuhp_name, &mask, ECS_MAX);
+		pr_info("[esca_acpm_tmu] %s hotplug_out: 0x%02x\n",
+				data->cpuhp_name, *(unsigned int *)cpumask_bits(&mask));
+	} else {
+		ecs_request(data->cpuhp_name, cpu_possible_mask, ECS_MAX);
+		pr_info("[esca_acpm_tmu] %s hotplug_in: 0x%02x\n",
+				data->cpuhp_name, *(unsigned int *)cpumask_bits(cpu_possible_mask));
+	}
+}
+#else
+void exynos_tmu_callback_hotplug(char cpuhp_name[], bool hotplug)
+{
+	return ;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_ISP_THERMAL)
+static void exynos_tmu_callback_isp_throttle(u32 cooling_state)
+{
+	struct exynos_tmu_data *data;
+	struct thermal_zone_device *tzd;
+	struct thermal_instance *instance;
+	struct thermal_cooling_device *cdev;
+
+	list_for_each_entry(data, &dtm_dev_list, node) {
+		if (!strncmp(data->tmu_name, "ISP", 3))
+			break;
+	}
+
+	tzd = data->tzd;
+	list_for_each_entry(instance, &tzd->thermal_instances, tz_node) {
+		if (instance->cdev) {
+			instance->target = cooling_state;
+			cdev = instance->cdev;
+			mutex_lock(&cdev->lock);
+			cdev->updated = false;
+			mutex_unlock(&cdev->lock);
+			thermal_cdev_update(cdev);
+		}
+	}
+	pr_info("[esca_acpm_tmu] isp throttle to state %d\n", cooling_state);
+}
+#endif
+
+static void exynos_tmu_callback_pi_polling(u32 polling_state)
+{
+	if (polling_state)
+		exynos_update_ip_idle_status(exynos_tmu_idle_ip_index, 0);
+	else
+		exynos_update_ip_idle_status(exynos_tmu_idle_ip_index, 1);
+}
+
+static void exynos_tmu_callback_cdev_update(u32 cdev_list)
+{
+	struct exynos_tmu_data *data;
+	struct thermal_zone_device *tzd;
+	struct thermal_instance *instance;
+	struct thermal_cooling_device *cdev;
+	unsigned long cdev_state;
+	int i;
+
+	for (i = 0; i < NOTI_STATUS_CDEV_UPDATE_NUM; i++) {
+		if (0x1 << i & cdev_list) {
+			data = exynos_tmu_get_data_from_id(i);
+			tzd = data->tzd;
+
+			list_for_each_entry(instance, &tzd->thermal_instances,
+					tz_node) {
+				if (instance->cdev) {
+					cdev = instance->cdev;
+					cdev->ops->get_cur_state(cdev,
+							&cdev_state);
+					instance->target = cdev_state;
+					mutex_lock(&cdev->lock);
+					cdev->updated = false;
+					mutex_unlock(&cdev->lock);
+					thermal_cdev_update(cdev);
+				}
+			}
+			exynos_acpm_tmu_clear_cdev_update(data->id);
+		}
+	}
+}
+
+static void exynos_tmu_callback_pi_trace(u32 tz_list)
+{
+	struct exynos_tmu_data *data;
+	struct thermal_zone_device *tzd;
+	s64 k_p = 0, k_i = 0, k_d = 0;
+	s64 power_range = 0, err_integral = 0, err = 0;
+	int i;
+
+	for (i = 0; i < NOTI_STATUS_PI_TRACE_NUM; i++) {
+		if (!(0x1 << i & tz_list))
+			continue;
+
+		data = exynos_tmu_get_data_from_id(i);
+		tzd = data->tzd;
+
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_ERR, &err);
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_ERR_INTEGRAL,
+				&err_integral);
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_P, &k_p);
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_I, &k_i);;
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_D, &k_d);
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_POWER_RANGE,
+				&power_range);
+
+		trace_thermal_exynos_power_allocator_pid(tzd, (s32)err,
+				err_integral, k_p, k_i,
+				k_d, power_range);
+	}
+}
+
+static void exynos_tmu_callback_power_trace(u32 tz_list)
+{
+	struct exynos_tmu_data *data;
+	struct thermal_zone_device *tzd;
+	u64 power_range, max_power, control_temp;
+	int temperature, i;
+
+	for (i = 0; i < NOTI_STATUS_POWER_TRACE_NUM; i++) {
+		if (!(0x1 << i & tz_list))
+			continue;
+
+		list_for_each_entry(data, &dtm_dev_list, node) {
+			if (data->id == i) {
+				tzd = data->tzd;
+				break;
+			}
+		}
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_POWER_RANGE,
+				&power_range);
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_MAX_POWER,
+				&max_power);
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_TRACE_CONTROL_TEMP,
+				&control_temp);
+		exynos_acpm_tmu_get_tmu_data(data->id, TMU_DATA_TEMPERATURE,
+				&temperature);
+
+		trace_thermal_exynos_power_allocator(tzd, (u32)power_range,
+				(u32)max_power, temperature,
+				(u32)control_temp - temperature);
+	}
+}
+
+static void exynos_tmu_esca_callback_work(struct kthread_work *work)
+{
+	u32 state[3];
+	u32 cur_state_check = 0, state_check = 0;
+	u32 partial_state = 0;
+
+	state[0] = esca_tmu_cb.cmd[1];
+	state[1] = esca_tmu_cb.cmd[2];
+	state[2] = esca_tmu_cb.cmd[3];
+
+	cur_state_check = callback_state[NOTI_STATUS_DATA_POS2] &
+			  NOTI_STATUS_BIG_HOTPLUG_MASK;
+	state_check = state[NOTI_STATUS_DATA_POS2] &
+		      NOTI_STATUS_BIG_HOTPLUG_MASK;
+
+	if (cur_state_check != state_check) {
+		exynos_tmu_callback_hotplug("BIG", state_check);
+		if (state_check)
+			callback_state[NOTI_STATUS_DATA_POS2] |= NOTI_STATUS_BIG_HOTPLUG_MASK;
+		else
+			callback_state[NOTI_STATUS_DATA_POS2] &= ~NOTI_STATUS_BIG_HOTPLUG_MASK;
+	}
+
+	cur_state_check = callback_state[NOTI_STATUS_DATA_POS2] &
+			  NOTI_STATUS_MID_HOTPLUG_MASK;;
+	state_check = state[NOTI_STATUS_DATA_POS2] &
+		      NOTI_STATUS_MID_HOTPLUG_MASK;
+
+	if (cur_state_check != state_check) {
+		exynos_tmu_callback_hotplug("MID", state_check);
+		if (state_check)
+			callback_state[NOTI_STATUS_DATA_POS2] |= NOTI_STATUS_MID_HOTPLUG_MASK;
+		else
+			callback_state[NOTI_STATUS_DATA_POS2] &= ~NOTI_STATUS_MID_HOTPLUG_MASK;
+	}
+
+	cur_state_check = callback_state[NOTI_STATUS_DATA_POS2] &
+			  NOTI_STATUS_MIDH_HOTPLUG_MASK;;
+	state_check = state[NOTI_STATUS_DATA_POS2] &
+		      NOTI_STATUS_MIDH_HOTPLUG_MASK;
+
+	if (cur_state_check != state_check) {
+		exynos_tmu_callback_hotplug("MIDH", state_check);
+		if (state_check)
+			callback_state[NOTI_STATUS_DATA_POS2] |= NOTI_STATUS_MIDH_HOTPLUG_MASK;
+		else
+			callback_state[NOTI_STATUS_DATA_POS2] &= ~NOTI_STATUS_MIDH_HOTPLUG_MASK;
+	}
+
+	cur_state_check = callback_state[NOTI_STATUS_DATA_POS2] &
+			  NOTI_STATUS_MIDL_HOTPLUG_MASK;;
+	state_check = state[NOTI_STATUS_DATA_POS2] &
+		      NOTI_STATUS_MIDL_HOTPLUG_MASK;
+
+	if (cur_state_check != state_check) {
+		exynos_tmu_callback_hotplug("MIDL", state_check);
+		if (state_check)
+			callback_state[NOTI_STATUS_DATA_POS2] |= NOTI_STATUS_MIDL_HOTPLUG_MASK;
+		else
+			callback_state[NOTI_STATUS_DATA_POS2] &= ~NOTI_STATUS_MIDL_HOTPLUG_MASK;
+	}
+
+#if IS_ENABLED(CONFIG_ISP_THERMAL)
+	cur_state_check = callback_state[NOTI_STATUS_DATA_POS2] &
+			  NOTI_STATUS_ISP_THROTTLE_MASK;
+	state_check = state[NOTI_STATUS_DATA_POS2] &
+		      NOTI_STATUS_ISP_THROTTLE_MASK;
+
+	if (cur_state_check != state_check) {
+		exynos_tmu_callback_isp_throttle(state_check >>
+				NOTI_STATUS_ISP_THROTTLE_SHIFT);
+		callback_state[NOTI_STATUS_DATA_POS2] &= ~NOTI_STATUS_ISP_THROTTLE_MASK;
+		callback_state[NOTI_STATUS_DATA_POS2] |= state_check;
+	}
+#endif
+	partial_state = state[NOTI_STATUS_DATA_POS2] >>
+			NOTI_STATUS_CDEV_UPDATE_SHIFT;
+	exynos_tmu_callback_cdev_update(partial_state);
+
+	partial_state = (state[NOTI_STATUS_DATA_POS1] & NOTI_STATUS_PI_TRACE_MASK) >>
+			NOTI_STATUS_PI_TRACE_SHIFT;
+	if (partial_state)
+		exynos_tmu_callback_pi_trace(partial_state);
+
+	partial_state = (state[NOTI_STATUS_DATA_POS1] & NOTI_STATUS_POWER_TRACE_MASK) >>
+		NOTI_STATUS_POWER_TRACE_SHIFT;
+	if (partial_state)
+		exynos_tmu_callback_power_trace(partial_state);
+}
+
+static void exynos_tmu_callback_func(unsigned int *cmd, unsigned int size)
+{
+	u32 cur_state_check, state_check;
+	u32 state[3];
+
+	esca_tmu_cb.cmd[0] = cmd[0];
+	esca_tmu_cb.cmd[1] = cmd[1];
+	esca_tmu_cb.cmd[2] = cmd[2];
+	esca_tmu_cb.cmd[3] = cmd[3];
+
+	state[0] = esca_tmu_cb.cmd[1];
+	state[1] = esca_tmu_cb.cmd[2];
+	state[2] = esca_tmu_cb.cmd[3];
+
+	cur_state_check = callback_state[NOTI_STATUS_DATA_POS2] &
+			  NOTI_STATUS_POLLING_MASK;
+	state_check = state[NOTI_STATUS_DATA_POS2] &
+		      NOTI_STATUS_POLLING_MASK;
+
+	if (cur_state_check != state_check) {
+		exynos_tmu_callback_pi_polling(state_check >>
+				NOTI_STATUS_POLLING_SHIFT);
+		if (state_check)
+			callback_state[NOTI_STATUS_DATA_POS2] |= NOTI_STATUS_POLLING_MASK;
+		else
+			callback_state[NOTI_STATUS_DATA_POS2] &= ~NOTI_STATUS_POLLING_MASK;
+	}
+
+	kthread_queue_work(&esca_tmu_cb.worker, &esca_tmu_cb.work);
+}
+#else
+
+#if IS_ENABLED(CONFIG_SCHED_EMS)
+static void exynos_throttle_cpu_hotplug(struct kthread_work *work)
+{
+	struct exynos_tmu_data *data = container_of(work,
+			struct exynos_tmu_data, hotplug_work);
+	struct cpumask mask;
+
+	mutex_lock(&data->lock);
+
+	if (data->is_cpu_hotplugged_out) {
+		if (data->temperature < data->hotplug_in_threshold) {
+			/*
+			 * If current temperature is lower than low threshold,
+			 * call cluster1_cores_hotplug(false) for hotplugged out cpus.
+			 */
+			ecs_request(data->cpuhp_name, cpu_possible_mask, ECS_MAX);
+			data->is_cpu_hotplugged_out = false;
+		}
+	} else {
+		if (data->temperature >= data->hotplug_out_threshold) {
+			/*
+			 * If current temperature is higher than high threshold,
+			 * call cluster1_cores_hotplug(true) to hold temperature down.
+			 */
+			data->is_cpu_hotplugged_out = true;
+			cpumask_andnot(&mask, cpu_possible_mask, &data->cpu_domain);
+			ecs_request(data->cpuhp_name, &mask, ECS_MAX);
+		}
+	}
+
+	mutex_unlock(&data->lock);
+}
+#endif
+#endif
 static int thermal_status_level[3];
 static bool update_thermal_status;
 
@@ -153,7 +533,9 @@ int exynos_build_static_power_table(struct device_node *np, int **var_table,
 		unsigned int *var_volt_size, unsigned int *var_temp_size, char *tz_name)
 {
 	int i, j, ret = -EINVAL;
-	int ratio, asv_group, cal_id;
+	int ratio = 0, asv_group, cal_id;
+	struct ect_gen_param_table *pwr_coeff;
+	u32 index;
 
 	void *gen_block;
 	struct ect_gen_param_table *volt_temp_param = NULL, *asv_param = NULL;
@@ -168,17 +550,21 @@ int exynos_build_static_power_table(struct device_node *np, int **var_table,
 		}
 	}
 
-	ratio = cal_asv_get_ids_info(cal_id);
-	asv_group = cal_asv_get_grp(cal_id);
-
-	if (asv_group < 0 || asv_group > 15)
-		asv_group = 0;
-
 	gen_block = ect_get_block("GEN");
 	if (gen_block == NULL) {
 		pr_err("%s: Failed to get gen block from ECT\n", __func__);
 		return ret;
 	}
+
+	if (!of_property_read_u32(np, "ect-coeff-index", &index)) {
+		pwr_coeff = ect_gen_param_get_table(gen_block, "DTM_PWR_Coeff_2");
+		if (pwr_coeff)
+			ratio = pwr_coeff->parameter[index];
+	}
+	asv_group = cal_asv_get_grp(cal_id);
+
+	if (asv_group < 0 || asv_group > 15)
+		asv_group = 0;
 
 	if (!strcmp(tz_name, "MID")) {
 		volt_temp_param = ect_gen_param_get_table(gen_block, "DTM_MID_VOLT_TEMP");
@@ -198,6 +584,16 @@ int exynos_build_static_power_table(struct device_node *np, int **var_table,
 	else if (!strcmp(tz_name, "LITTLE")) {
 		volt_temp_param = ect_gen_param_get_table(gen_block, "DTM_LIT_VOLT_TEMP");
 		asv_param = ect_gen_param_get_table(gen_block, "DTM_LIT_ASV");
+		ratio_table = cpu_ratio_table;
+	}
+	else if (!strcmp(tz_name, "MIDH")) {
+		volt_temp_param = ect_gen_param_get_table(gen_block, "DTM_MIDH_VOLT_TEMP");
+		asv_param = ect_gen_param_get_table(gen_block, "DTM_MIDH_ASV");
+		ratio_table = cpu_ratio_table;
+	}
+	else if (!strcmp(tz_name, "MIDL")) {
+		volt_temp_param = ect_gen_param_get_table(gen_block, "DTM_MIDL_VOLT_TEMP");
+		asv_param = ect_gen_param_get_table(gen_block, "DTM_MIDL_ASV");
 		ratio_table = cpu_ratio_table;
 	}
 	else {
@@ -272,9 +668,10 @@ err_mem:
 }
 EXPORT_SYMBOL_GPL(exynos_build_static_power_table);
 
-/* list of multiple instance for each thermal sensor */
-static LIST_HEAD(dtm_dev_list);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static enum exynos_tmu_boost_mode exynos_tmu_get_boost_status(void)
 {
 	struct exynos_tmu_data *devnode;
@@ -289,7 +686,7 @@ static enum exynos_tmu_boost_mode exynos_tmu_get_boost_status(void)
 
 	return ret;
 }
-
+#endif
 static void exynos_report_trigger(struct exynos_tmu_data *p)
 {
 	struct thermal_zone_device *tz = p->tzd;
@@ -299,6 +696,7 @@ static void exynos_report_trigger(struct exynos_tmu_data *p)
 		return;
 	}
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 	mutex_lock(&p->lock);
 	if (p->boost_param.use_boost_sync) {
 		enum exynos_tmu_boost_mode boost_mode = exynos_tmu_get_boost_status();
@@ -325,9 +723,11 @@ static void exynos_report_trigger(struct exynos_tmu_data *p)
 		}
 	}
 	mutex_unlock(&p->lock);
+#endif
 
 	thermal_zone_device_update(tz, THERMAL_EVENT_UNSPECIFIED);
 }
+#endif
 
 static int exynos_tmu_initialize(struct platform_device *pdev)
 {
@@ -369,8 +769,12 @@ static void exynos_tmu_control(struct platform_device *pdev, bool on)
 	mutex_unlock(&data->lock);
 }
 
+#if IS_ENABLED(CONFIG_ARM_FREQ_QOS_TRACER)
 static void thermal_freq_qos_init(struct exynos_tmu_data *data)
 {
+	if (data->policy)
+		return;
+
 	if (data->limited_frequency) {
 		data->policy = cpufreq_cpu_get(cpumask_first(&data->cpu_domain));
 		if (data->policy) {
@@ -391,13 +795,34 @@ static void thermal_freq_qos_init(struct exynos_tmu_data *data)
 					PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE);
 		}
 	}
+	if (data->emergency_frequency_1) {
+		data->policy = cpufreq_cpu_get(cpumask_first(&data->cpu_domain));
+		if (data->policy) {
+			freq_qos_tracer_add_request(&data->policy->constraints,
+					&data->emergency_throttle_request, FREQ_QOS_MAX,
+					PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE);
+		}
+	}
 }
+#endif
 
+static int exynos_tmu_set_trip_temp(struct thermal_zone_device *tz, int trip,
+		int temp)
+{
+	struct exynos_tmu_data *data = tz->devdata;
+
+	if (!data)
+		return -ENODEV;
+
+	tz->trips[trip].temperature = temp;
+
+	return 0;
+}
 #define MCINFO_LOG_THRESHOLD	(4)
 
-static int exynos_get_temp(void *p, int *temp)
+static int exynos_get_temp(struct thermal_zone_device *tz, int *temp)
 {
-	struct exynos_tmu_data *data = p;
+	struct exynos_tmu_data *data = tz->devdata;
 #if IS_ENABLED(CONFIG_EXYNOS_MCINFO)
 	unsigned int mcinfo_count;
 	unsigned int mcinfo_result[4] = {0, 0, 0, 0};
@@ -442,88 +867,136 @@ static int exynos_get_temp(void *p, int *temp)
 		}
 	}
 
-	if (!data->policy) {
- 		thermal_freq_qos_init(data);
-	}
+	if (data->id == 0)
+	    limited_max_freq = PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE;
+	else if (data->id == 1)
+	    limited_max_freq = PM_QOS_CLUSTER1_FREQ_MAX_DEFAULT_VALUE;
 
-	if (data->policy) {
-		if (data->id == 0)
-		    limited_max_freq = PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE;
-		else if (data->id == 1)
-		    limited_max_freq = PM_QOS_CLUSTER1_FREQ_MAX_DEFAULT_VALUE;
+#if IS_ENABLED(CONFIG_ARM_FREQ_QOS_TRACER)
+	if (data->limited_frequency_2) {
+		thermal_freq_qos_init(data);
 
-		if (data->limited_frequency_2) {
-			if (data->limited == 0) {
-				if (*temp >= data->limited_threshold_2) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							data->limited_frequency_2);
+		if (data->limited == 0) {
+			if (*temp >= data->limited_threshold_2) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						data->limited_frequency_2);
 
-					data->limited = 2;
-				} else if (*temp >= data->limited_threshold) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							data->limited_frequency);
-					data->limited = 1;
-				}
-			} else if (data->limited == 1) {
-				if (*temp >= data->limited_threshold_2) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							data->limited_frequency_2);
-					data->limited = 2;
-				}
-				else if (*temp < data->limited_threshold_release) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							limited_max_freq);
-					data->limited = 0;
-				}
-			} else if (data->limited == 2) {
-				if (*temp < data->limited_threshold_release) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							limited_max_freq);
-					data->limited = 0;
-				} else if (*temp < data->limited_threshold_release_2) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							data->limited_frequency);
-					data->limited = 1;
-				}
+				data->limited = 2;
+			} else if (*temp >= data->limited_threshold) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						data->limited_frequency);
+				data->limited = 1;
 			}
-		} else if (data->limited_frequency) {
-			if (data->limited == 0) {
-				if (*temp >= data->limited_threshold) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							data->limited_frequency);
-					data->limited = 1;
-				}
-			} else {
-				if (*temp < data->limited_threshold_release) {
-					freq_qos_update_request(&data->thermal_limit_request,
-							limited_max_freq);
-					data->limited = 0;
-				}
+		} else if (data->limited == 1) {
+			if (*temp >= data->limited_threshold_2) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						data->limited_frequency_2);
+				data->limited = 2;
+			}
+			else if (*temp < data->limited_threshold_release) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						limited_max_freq);
+				data->limited = 0;
+			}
+		} else if (data->limited == 2) {
+			if (*temp < data->limited_threshold_release) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						limited_max_freq);
+				data->limited = 0;
+			} else if (*temp < data->limited_threshold_release_2) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						data->limited_frequency);
+				data->limited = 1;
 			}
 		}
+	} else if (data->limited_frequency) {
+		thermal_freq_qos_init(data);
 
-		if (data->emergency_frequency) {
-			if (!data->emergency_throttle && (stat & EMERGENCY_THROTTLE_STAT)) {
-				freq_qos_update_request(&data->emergency_throttle_request,
-						data->emergency_frequency);
-				data->emergency_throttle = true;
-			} else if (data->emergency_throttle && !(stat & EMERGENCY_THROTTLE_STAT)) {
-				freq_qos_update_request(&data->emergency_throttle_request,
-						PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE);
-				data->emergency_throttle = false;
+		if (data->limited == 0) {
+			if (*temp >= data->limited_threshold) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						data->limited_frequency);
+				data->limited = 1;
+			}
+		} else {
+			if (*temp < data->limited_threshold_release) {
+				freq_qos_update_request(&data->thermal_limit_request,
+						limited_max_freq);
+				data->limited = 0;
 			}
 		}
 	}
 
-	if (data->hotplug_enable)
-		kthread_queue_work(&hotplug_worker, &data->hotplug_work);
+	if (data->emergency_frequency) {
+		thermal_freq_qos_init(data);
+
+		if (!data->emergency_throttle && (stat & EMERGENCY_THROTTLE_STAT)) {
+			freq_qos_update_request(&data->emergency_throttle_request,
+					data->emergency_frequency);
+			data->emergency_throttle = true;
+		} else if (data->emergency_throttle && !(stat & EMERGENCY_THROTTLE_STAT)) {
+			freq_qos_update_request(&data->emergency_throttle_request,
+					PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE);
+			data->emergency_throttle = false;
+		}
+	}
+	if (data->emergency_frequency_1) {
+		int emergency_throttle;
+
+		thermal_freq_qos_init(data);
+		if (stat & EMERGENCY_THROTTLE_STAT_3) {
+			emergency_throttle = 3;
+		} else if (stat & EMERGENCY_THROTTLE_STAT_2) {
+			emergency_throttle = 2;
+		} else if (stat & EMERGENCY_THROTTLE_STAT_1) {
+			emergency_throttle = 1;
+		} else {
+			emergency_throttle = 0;
+		}
+		if (data->emergency_throttle != emergency_throttle) {
+			switch(emergency_throttle) {
+			case 0:
+				freq_qos_update_request(&data->emergency_throttle_request,
+							PM_QOS_CLUSTER2_FREQ_MAX_DEFAULT_VALUE);
+				break;
+			case 1:
+				freq_qos_update_request(&data->emergency_throttle_request,
+							data->emergency_frequency_1);
+				break;
+			case 2:
+				freq_qos_update_request(&data->emergency_throttle_request,
+							data->emergency_frequency_2);
+				break;
+			case 3:
+				freq_qos_update_request(&data->emergency_throttle_request,
+							data->emergency_frequency_3);
+				break;
+			default:
+				BUG();
+				break;
+			}
+			data->emergency_throttle = emergency_throttle;
+		}
+	}
+#endif
 
 	data->temperature = *temp / 1000;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
+	if (data->hotplug_enable &&
+			((data->is_cpu_hotplugged_out && data->temperature < data->hotplug_in_threshold) ||
+			(!data->is_cpu_hotplugged_out && data->temperature >= data->hotplug_out_threshold)))
+		kthread_queue_work(&hotplug_worker, &data->hotplug_work);
+#endif
 	mutex_unlock(&data->lock);
 
 	dbginfo = (((unsigned long long)acpm_data[0]) | (((unsigned long long)acpm_data[1]) << 32));
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+	dbg_snapshot_thermal(data->tmu_name, (*temp / 1000) << 16, 0, dbginfo);
+#else
 	dbg_snapshot_thermal(data, *temp / 1000, data->tmu_name, dbginfo);
+#endif
 #if IS_ENABLED(CONFIG_EXYNOS_MCINFO) 
 	if (data->id == 0) {
 		mcinfo_count = get_mcinfo_base_count();
@@ -543,41 +1016,8 @@ static int exynos_get_temp(void *p, int *temp)
 	return 0;
 }
 
-#if IS_ENABLED(CONFIG_SEC_BOOTSTAT)
-void sec_bootstat_get_thermal(int *temp)
+static int exynos_get_trend(struct thermal_zone_device *tz, int trip, enum thermal_trend *trend)
 {
-	struct exynos_tmu_data *data;
-
-	list_for_each_entry(data, &dtm_dev_list, node) {
-		if (!strncasecmp(data->tmu_name, "BIG", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[0]);
-			temp[0] /= 1000;
-		} else if (!strncasecmp(data->tmu_name, "MID", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[1]);
-			temp[1] /= 1000;
-		} else if (!strncasecmp(data->tmu_name, "LITTLE", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[2]);
-			temp[2] /= 1000;
-		} else if (!strncasecmp(data->tmu_name, "G3D", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[3]);
-			temp[3] /= 1000;
-		} else if (!strncasecmp(data->tmu_name, "ISP", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[4]);
-			temp[4] /= 1000;
-		} else if (!strncasecmp(data->tmu_name, "NPU", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[5]);
-			temp[5] /= 1000;
-		} else
-			continue;
-	}
-}
-EXPORT_SYMBOL(sec_bootstat_get_thermal);
-#endif
-
-static int exynos_get_trend(void *p, int trip, enum thermal_trend *trend)
-{
-	struct exynos_tmu_data *data = p;
-	struct thermal_zone_device *tz = data->tzd;
 	int trip_temp, ret = 0;
 
 	if (tz == NULL)
@@ -587,22 +1027,15 @@ static int exynos_get_trend(void *p, int trip, enum thermal_trend *trend)
 	if (ret < 0)
 		return ret;
 
-	if (data->use_pi_thermal) {
-		*trend = THERMAL_TREND_STABLE;
-	} else {
-		if (tz->temperature >= trip_temp)
-			*trend = THERMAL_TREND_RAISE_FULL;
-		else
-			*trend = THERMAL_TREND_DROP_FULL;
-	}
+	*trend = THERMAL_TREND_STABLE;
 
 	return 0;
 }
 
 #if defined(CONFIG_THERMAL_EMULATION)
-static int exynos_tmu_set_emulation(void *drv_data, int temp)
+static int exynos_tmu_set_emulation(struct thermal_zone_device *tz, int temp)
 {
-	struct exynos_tmu_data *data = drv_data;
+	struct exynos_tmu_data *data = tz->devdata;
 	int ret = -EINVAL;
 	unsigned char emul_temp;
 
@@ -619,27 +1052,30 @@ out:
 }
 #else
 static int exynos_tmu_set_emulation(void *drv_data, int temp)
-	{ return -EINVAL; }
+{ return -EINVAL; }
 #endif /* CONFIG_THERMAL_EMULATION */
 
 static void start_pi_polling(struct exynos_tmu_data *data, int delay)
 {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_start_pi_polling(data->id);
+#else
 	kthread_mod_delayed_work(&data->thermal_worker, &data->pi_work,
-				 msecs_to_jiffies(delay));
+			msecs_to_jiffies(delay));
+#endif
 }
 
 static void reset_pi_trips(struct exynos_tmu_data *data)
 {
 	struct thermal_zone_device *tz = data->tzd;
 	struct exynos_pi_param *params = data->pi_param;
-	int i, last_active, last_passive;
+	int i, last_active;
 	bool found_first_passive;
 
 	found_first_passive = false;
 	last_active = INVALID_TRIP;
-	last_passive = INVALID_TRIP;
 
-	for (i = 0; i < tz->trips; i++) {
+	for (i = 0; i < tz->num_trips; i++) {
 		enum thermal_trip_type type;
 		int ret;
 
@@ -656,8 +1092,6 @@ static void reset_pi_trips(struct exynos_tmu_data *data)
 				params->trip_switch_on = i;
 				found_first_passive = true;
 				break;
-			} else  {
-				last_passive = i;
 			}
 		} else if (type == THERMAL_TRIP_ACTIVE) {
 			last_active = i;
@@ -666,9 +1100,7 @@ static void reset_pi_trips(struct exynos_tmu_data *data)
 		}
 	}
 
-	if (last_passive != INVALID_TRIP) {
-		params->trip_control_temp = last_passive;
-	} else if (found_first_passive) {
+	if (found_first_passive) {
 		params->trip_control_temp = params->trip_switch_on;
 		params->trip_switch_on = last_active;
 	} else {
@@ -677,6 +1109,8 @@ static void reset_pi_trips(struct exynos_tmu_data *data)
 	}
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 static void reset_pi_params(struct exynos_tmu_data *data)
 {
 	s64 i = int_to_frac(data->pi_param->i_max);
@@ -693,7 +1127,7 @@ static void allow_maximum_power(struct exynos_tmu_data *data)
 
 	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
 		if ((instance->trip != params->trip_control_temp) ||
-		    (!cdev_is_power_actor(instance->cdev)))
+		    (!__cdev_is_power_actor(instance->cdev)))
 			continue;
 
 		instance->target = 0;
@@ -780,7 +1214,7 @@ static int exynos_pi_controller(struct exynos_tmu_data *data, int control_temp)
 
 	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
 		if ((instance->trip == params->trip_control_temp) &&
-		    cdev_is_power_actor(instance->cdev)) {
+		    __cdev_is_power_actor(instance->cdev)) {
 			if (data->use_sync_pi_thermal) {
 				struct exynos_cpufreq_cooling_device *cpufreq_cdev = instance->cdev->devdata;
 				struct thermal_zone_device *cdev_tz = cpufreq_cdev ? cpufreq_cdev->tz : NULL;
@@ -856,7 +1290,7 @@ static int exynos_pi_controller(struct exynos_tmu_data *data, int control_temp)
 
 	return ret;
 }
-
+#endif
 struct exynos_tmu_data *exynos_tmu_get_data_from_tz(struct thermal_zone_device *tz)
 {
 	struct exynos_tmu_data *data = NULL;
@@ -869,8 +1303,11 @@ struct exynos_tmu_data *exynos_tmu_get_data_from_tz(struct thermal_zone_device *
 }
 EXPORT_SYMBOL_GPL(exynos_tmu_get_data_from_tz);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static void __exynos_tmu_set_boost_mode(struct exynos_tmu_data *data, enum exynos_tmu_boost_mode new_mode, ktime_t cur_time)
 {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	enum exynos_tmu_boost_mode cur_mode = data->boost_param.boost_mode;
 	struct thermal_zone_device *tz = data->tzd;
 	struct exynos_pi_param *params = data->pi_param;
@@ -878,7 +1315,12 @@ static void __exynos_tmu_set_boost_mode(struct exynos_tmu_data *data, enum exyno
 	u32 dfs_temp;
 	bool update_boost_sync = false;
 	bool update_boost_mode_time = true;
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_boost_mode(data->id, (int)new_mode,
+			BOOST_MODE_FROM_DTM);
+#else
 	if (!(data->boost_param.use_boost || data->boost_param.use_boost_sync))
 		return;
 
@@ -935,31 +1377,189 @@ static void __exynos_tmu_set_boost_mode(struct exynos_tmu_data *data, enum exyno
 		list_for_each_entry(devnode, &dtm_dev_list, node)
 			if (devnode->boost_param.use_boost_sync)
 				exynos_report_trigger(devnode);
+#endif
+}
+#endif
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
+
+static unsigned long get_target_state(struct thermal_instance *instance,
+				enum thermal_trend trend, bool throttle)
+{
+	struct thermal_cooling_device *cdev = instance->cdev;
+	unsigned long cur_state;
+	unsigned long next_target;
+
+	/*
+	 * We keep this instance the way it is by default.
+	 * Otherwise, we use the current state of the
+	 * cdev in use to determine the next_target.
+	 */
+	cdev->ops->get_cur_state(cdev, &cur_state);
+	next_target = instance->target;
+	dev_dbg(&cdev->device, "cur_state=%ld\n", cur_state);
+
+	if (!instance->initialized) {
+		if (throttle) {
+			next_target = (cur_state + 1) >= instance->upper ?
+					instance->upper :
+					((cur_state + 1) < instance->lower ?
+					instance->lower : (cur_state + 1));
+		} else {
+			next_target = THERMAL_NO_TARGET;
+		}
+
+		return next_target;
+	}
+
+	switch (trend) {
+	case THERMAL_TREND_RAISE_FULL:
+		if (throttle)
+			next_target = instance->upper;
+		break;
+	case THERMAL_TREND_DROP_FULL:
+		if (cur_state == instance->lower) {
+			if (!throttle)
+				next_target = THERMAL_NO_TARGET;
+		} else
+			next_target = instance->lower;
+		break;
+	default:
+		break;
+	}
+
+	return next_target;
+}
+
+static void update_passive_instance(struct thermal_zone_device *tz,
+				enum thermal_trip_type type, int value)
+{
+	/*
+	 * If value is +1, activate a passive instance.
+	 * If value is -1, deactivate a passive instance.
+	 */
+	if (type == THERMAL_TRIP_PASSIVE)
+		tz->passive += value;
+}
+
+static void thermal_zone_trip_update(struct thermal_zone_device *tz, int trip)
+{
+	int trip_temp;
+	enum thermal_trip_type trip_type;
+	enum thermal_trend trend;
+	struct thermal_instance *instance;
+	bool throttle = false;
+	int old_target;
+
+	tz->ops->get_trip_temp(tz, trip, &trip_temp);
+	tz->ops->get_trip_type(tz, trip, &trip_type);
+
+	if (tz->temperature >= trip_temp)
+		trend = THERMAL_TREND_RAISE_FULL;
+	else
+		trend = THERMAL_TREND_DROP_FULL;
+
+	if (tz->temperature >= trip_temp) {
+		throttle = true;
+	}
+
+	dev_dbg(&tz->device, "Trip%d[type=%d,temp=%d]:trend=%d,throttle=%d\n",
+				trip, trip_type, trip_temp, trend, throttle);
+
+	mutex_lock(&tz->lock);
+
+	list_for_each_entry(instance, &tz->thermal_instances, tz_node) {
+		if (instance->trip != trip)
+			continue;
+
+		old_target = instance->target;
+		instance->target = get_target_state(instance, trend, throttle);
+		dev_dbg(&instance->cdev->device, "old_target=%d, target=%d\n",
+					old_target, (int)instance->target);
+
+		if (instance->initialized && old_target == instance->target)
+			continue;
+
+		/* Activate a passive thermal instance */
+		if (old_target == THERMAL_NO_TARGET &&
+			instance->target != THERMAL_NO_TARGET)
+			update_passive_instance(tz, trip_type, 1);
+		/* Deactivate a passive thermal instance */
+		else if (old_target != THERMAL_NO_TARGET &&
+			instance->target == THERMAL_NO_TARGET)
+			update_passive_instance(tz, trip_type, -1);
+
+		instance->initialized = true;
+		mutex_lock(&instance->cdev->lock);
+		instance->cdev->updated = false; /* cdev needs update */
+		mutex_unlock(&instance->cdev->lock);
+	}
+
+	mutex_unlock(&tz->lock);
+}
+
+/**
+ * step_wise_throttle - throttles devices associated with the given zone
+ * @tz: thermal_zone_device
+ * @trip: trip point index
+ *
+ * Throttling Logic: This uses the trend of the thermal zone to throttle.
+ * If the thermal zone is 'heating up' this throttles all the cooling
+ * devices associated with the zone and its particular trip point, by one
+ * step. If the zone is 'cooling down' it brings back the performance of
+ * the devices by one step.
+ */
+static int step_wise_throttle(struct thermal_zone_device *tz, int trip)
+{
+	struct thermal_instance *instance;
+
+	thermal_zone_trip_update(tz, trip);
+
+	mutex_lock(&tz->lock);
+
+	list_for_each_entry(instance, &tz->thermal_instances, tz_node)
+		thermal_cdev_update(instance->cdev);
+
+	mutex_unlock(&tz->lock);
+
+	return 0;
+}
+
+static void exynos_step_thermal(struct exynos_tmu_data *data)
+{
+	struct thermal_zone_device *tz = data->tzd;
+	int i = 0;
+
+	for (i = 0; i < tz->num_trips; i++)
+		step_wise_throttle(tz, i); 
 }
 
 static void exynos_pi_thermal(struct exynos_tmu_data *data)
 {
+
 	struct thermal_zone_device *tz = data->tzd;
 	struct exynos_pi_param *params = data->pi_param;
 	int ret = 0;
 	int switch_on_temp, control_temp, delay;
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 	ktime_t cur_time = ktime_get();
-
+#endif
 	if (atomic_read(&data->in_suspend))
 		return;
 
 	if (data->tzd) {
-		if (!thermal_zone_device_is_enabled(data->tzd)) {
+		if (!(data->tzd->mode == THERMAL_DEVICE_ENABLED)) {
 			params->switched_on = false;
 			mutex_lock(&data->lock);
 			goto polling;
 		}
-	} else
-		return;
+	}
 
 	thermal_zone_device_update(tz, THERMAL_EVENT_UNSPECIFIED);
 	mutex_lock(&data->lock);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 	/* Check pi boost mode condition */
 	if (data->boost_param.use_boost) {
 		if (data->boost_param.boost_mode == STANDBY_MODE) {
@@ -998,7 +1598,7 @@ static void exynos_pi_thermal(struct exynos_tmu_data *data)
 				__exynos_tmu_set_boost_mode(data, AMBIENT_MODE, cur_time);
 		}
 	}
-
+#endif
 	ret = tz->ops->get_trip_temp(tz, params->trip_switch_on,
 				     &switch_on_temp);
 
@@ -1037,17 +1637,22 @@ polling:
 		start_pi_polling(data, delay);
 	mutex_unlock(&data->lock);
 }
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 void exynos_tmu_set_boost_mode(struct exynos_tmu_data *data, enum exynos_tmu_boost_mode new_mode, bool from_amb)
 {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
+	enum exynos_tmu_boost_mode cur_mode = data->boost_param.boost_mode;
 	ktime_t cur_time = ktime_get();
-	enum exynos_tmu_boost_mode cur_mode;
-
+#endif
 	if (!data)
 		return;
 
-	cur_mode = data->boost_param.boost_mode;
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_boost_mode(data->id, new_mode, (int)from_amb);
+#else
 	mutex_lock(&data->lock);
 	if (from_amb == true || (from_amb == false && cur_mode != AMBIENT_MODE))
 		__exynos_tmu_set_boost_mode(data, new_mode, cur_time);
@@ -1059,9 +1664,40 @@ void exynos_tmu_set_boost_mode(struct exynos_tmu_data *data, enum exynos_tmu_boo
 		else if (data->boost_param.use_boost_sync)
 			exynos_report_trigger(data);
 	}
+#endif
 }
+#else
+void exynos_tmu_set_boost_mode(struct exynos_tmu_data *data, enum exynos_tmu_boost_mode new_mode, bool from_amb)
+{
+	return;
+}
+#endif
 EXPORT_SYMBOL_GPL(exynos_tmu_set_boost_mode);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+struct delayed_work tmu_temp_polling_work;
+
+static void exynos_tmu_polling(struct work_struct *work)
+{
+	struct exynos_tmu_data *data = NULL;
+
+	list_for_each_entry(data, &dtm_dev_list, node) {
+		if (data->tzd)
+			thermal_zone_device_update(data->tzd, THERMAL_EVENT_UNSPECIFIED);
+	}
+
+	schedule_delayed_work_on(0, &tmu_temp_polling_work, msecs_to_jiffies(1000));
+}
+
+static int exynos_tmu_polling_work_init(struct platform_device *pdev)
+{
+	INIT_DELAYED_WORK(&tmu_temp_polling_work, exynos_tmu_polling);
+
+	schedule_delayed_work_on(0, &tmu_temp_polling_work, msecs_to_jiffies(1000));
+
+	return 0;
+}
+#else
 static void exynos_pi_polling(struct kthread_work *work)
 {
 	struct exynos_tmu_data *data =
@@ -1069,7 +1705,10 @@ static void exynos_pi_polling(struct kthread_work *work)
 
 	exynos_pi_thermal(data);
 }
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 static void exynos_tmu_work(struct kthread_work *work)
 {
 	struct exynos_tmu_data *data =
@@ -1085,6 +1724,8 @@ static void exynos_tmu_work(struct kthread_work *work)
 
 	if (data->use_pi_thermal)
 		exynos_pi_thermal(data);
+	else
+		exynos_step_thermal(data);
 
 	enable_irq(data->irq);
 }
@@ -1098,6 +1739,7 @@ static irqreturn_t exynos_tmu_irq(int irq, void *id)
 
 	return IRQ_HANDLED;
 }
+#endif
 
 static int exynos_tmu_pm_notify(struct notifier_block *nb,
 			     unsigned long mode, void *_unused)
@@ -1122,15 +1764,24 @@ static int exynos_tmu_pm_notify(struct notifier_block *nb,
 
 		if (data->use_pi_thermal) {
 			mutex_unlock(&data->lock);
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+			exynos_acpm_tmu_stop_pi_polling(data->id);
+#else
 			kthread_cancel_delayed_work_sync(&data->pi_work);
+#endif
 		}
 		break;
 	case PM_POST_HIBERNATION:
 	case PM_POST_RESTORE:
 	case PM_POST_SUSPEND:
 		atomic_set(&data->in_suspend, 0);
-		if (data->use_pi_thermal)
+		if (data->use_pi_thermal){
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+			exynos_acpm_tmu_start_pi_polling(data->id);
+#else
 			exynos_pi_thermal(data);
+#endif
+		}
 #if IS_ENABLED(CONFIG_SEC_PM)
 		if (tmu_log_work_canceled) {
 			tmu_log_work_canceled = 0;
@@ -1150,11 +1801,51 @@ static const struct of_device_id exynos_tmu_match[] = {
 };
 MODULE_DEVICE_TABLE(of, exynos_tmu_match);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static int exynos_tmu_esca_callback_work_init(struct platform_device *pdev)
+{
+	struct cpumask mask;
+	struct task_struct *thread;
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO / 4 - 1 };
+	int ret = 0;
+
+	kthread_init_worker(&esca_tmu_cb.worker);
+	thread = kthread_create(kthread_worker_fn,
+			&esca_tmu_cb.worker,
+			"thermal_esca_callback_worker");
+	if (IS_ERR(thread)) {
+		dev_err(&pdev->dev,
+				"failed to created thermal callback worker: %ld\n",
+				PTR_ERR(thread));
+		return PTR_ERR(thread);
+	}
+
+	cpulist_parse("0-3", &mask);
+	cpumask_and(&mask, cpu_possible_mask, &mask);
+	set_cpus_allowed_ptr(thread, &mask);
+
+	ret = sched_setscheduler_nocheck(thread, SCHED_FIFO, &param);
+	if (ret) {
+		kthread_stop(thread);
+		dev_warn(&pdev->dev,
+				"esca thermal failed to set SCHED_FIFO\n");
+		return ret;
+	}
+	wake_up_process(thread);
+	kthread_init_work(&esca_tmu_cb.work,
+			exynos_tmu_esca_callback_work);
+
+	exynos_tmu_idle_ip_index = exynos_get_idle_ip_index("EXYNOS_TMU", 1);
+	exynos_update_ip_idle_status(exynos_tmu_idle_ip_index, 1);
+
+	return 0;
+}
+#else
 static int exynos_tmu_irq_work_init(struct platform_device *pdev)
 {
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 	struct cpumask mask;
-	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO / 4 - 1 };
 	struct task_struct *thread;
 	int ret = 0;
 
@@ -1182,15 +1873,17 @@ static int exynos_tmu_irq_work_init(struct platform_device *pdev)
 
 	wake_up_process(thread);
 
+#if IS_ENABLED(CONFIG_SCHED_EMS)
 	if (data->hotplug_enable) {
 		kthread_init_work(&data->hotplug_work, exynos_throttle_cpu_hotplug);
-
 		snprintf(data->cpuhp_name, THERMAL_NAME_LENGTH, "DTM_%s", data->tmu_name);
-		ecs_request_register(data->cpuhp_name, cpu_possible_mask);
+		ecs_request_register(data->cpuhp_name, cpu_possible_mask, ECS_MAX);
 	}
+#endif
 
 	return ret;
 }
+#endif
 
 int exynos_tmu_extern_get_temp(int tzid)
 {
@@ -1209,7 +1902,7 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 {
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 	struct resource res;
-	const char *tmu_name, *buf;
+	const char *tmu_name;
 	int ret;
 
 	if (!data || !pdev->dev.of_node)
@@ -1250,8 +1943,11 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 		update_thermal_status = true;
 	}
 
+#if IS_ENABLED(CONFIG_SCHED_EMS)
 	data->hotplug_enable = of_property_read_bool(pdev->dev.of_node, "hotplug_enable");
 	if (data->hotplug_enable) {
+		const char *buf;
+
 		dev_info(&pdev->dev, "thermal zone use hotplug function \n");
 		of_property_read_u32(pdev->dev.of_node, "hotplug_in_threshold",
 					&data->hotplug_in_threshold);
@@ -1267,6 +1963,7 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 		if (!ret)
 			cpulist_parse(buf, &data->cpu_domain);
 	}
+#endif
 
 	if (of_property_read_bool(pdev->dev.of_node, "emergency_frequency")) {
 		int cal_id = 0;
@@ -1275,6 +1972,19 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 		if (cal_id) {
 			data->emergency_frequency = cal_dfs_get_max_freq(cal_id) - 1;
 			dev_info(&pdev->dev, "Use emergency frequency as %d\n", data->emergency_frequency);
+		}
+	}
+
+	if (of_property_read_bool(pdev->dev.of_node, "emergency_frequency_v2")) {
+		int cal_id = 0;
+
+		of_property_read_u32(pdev->dev.of_node, "cal_id", &cal_id);
+		if (cal_id) {
+			data->emergency_throttle = 0;
+			data->emergency_frequency_1 = 2288000;
+			data->emergency_frequency_2 = 2132000;
+			data->emergency_frequency_3 = 2002000;
+			dev_info(&pdev->dev, "Use emergency frequency as %d\n", data->emergency_frequency_1);
 		}
 	}
 
@@ -1348,6 +2058,7 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 		else
 			params->sustainable_power = value;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 		data->boost_param.use_boost = of_property_read_bool(pdev->dev.of_node, "use-boost");
 
 		if (of_property_read_bool(pdev->dev.of_node, "use-dt-boost-param")) {
@@ -1427,11 +2138,12 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 							data->boost_param.throttle_mode_hp_out_threshold);
 			}
 		}
-
+#endif
 		data->pi_param = params;
 	} else {
 		data->use_pi_thermal = false;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 		data->boost_param.use_boost_sync = of_property_read_bool(pdev->dev.of_node, "use-boost-sync");
 
 		if (data->boost_param.use_boost_sync) {
@@ -1456,52 +2168,150 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 				dev_info(&pdev->dev, "throttle_mode_trip_4_temp %d\n",
 						data->boost_param.throttle_mode_trip_4_temp);
 		}
-
+#endif
 	}
 
 	return 0;
 }
 
-static void exynos_throttle_cpu_hotplug(struct kthread_work *work)
-{
-	struct exynos_tmu_data *data = container_of(work,
-			struct exynos_tmu_data, hotplug_work);
-	struct cpumask mask;
-
-	mutex_lock(&data->lock);
-
-	if (data->is_cpu_hotplugged_out) {
-		if (data->temperature < data->hotplug_in_threshold) {
-			/*
-			 * If current temperature is lower than low threshold,
-			 * call cluster1_cores_hotplug(false) for hotplugged out cpus.
-			 */
-			ecs_request(data->cpuhp_name, cpu_possible_mask);
-			data->is_cpu_hotplugged_out = false;
-		}
-	} else {
-		if (data->temperature >= data->hotplug_out_threshold) {
-			/*
-			 * If current temperature is higher than high threshold,
-			 * call cluster1_cores_hotplug(true) to hold temperature down.
-			 */
-			data->is_cpu_hotplugged_out = true;
-			cpumask_andnot(&mask, cpu_possible_mask, &data->cpu_domain);
-			ecs_request(data->cpuhp_name, &mask);
-		}
-	}
-
-	mutex_unlock(&data->lock);
-}
-
-static const struct thermal_zone_of_device_ops exynos_hotplug_sensor_ops = {
+static const struct thermal_zone_device_ops exynos_hotplug_sensor_ops = {
 	.get_temp = exynos_get_temp,
+	.set_trip_temp = exynos_tmu_set_trip_temp,
 	.set_emul_temp = exynos_tmu_set_emulation,
 	.get_trend = exynos_get_trend,
 };
 
-static const struct thermal_zone_of_device_ops exynos_sensor_ops = {
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static ssize_t
+tmu_mode_show(struct device *dev, struct device_attribute *devattr,
+		char *buf)
+{
+	struct platform_device *pdev = to_platform_device(dev);
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+	u32 mode;
+
+	exynos_acpm_tmu_get_tmu_mode(data->id, &mode);
+
+	if (mode == THERMAL_DEVICE_DISABLED) {
+		return snprintf(buf, PAGE_SIZE, "TZ[%d] is disabled\n", data->id);
+	} else if (mode == THERMAL_DEVICE_ENABLED) {
+		return snprintf(buf, PAGE_SIZE, "TZ[%d] is enabled\n", data->id);
+	} else {
+		return snprintf(buf, PAGE_SIZE,
+				"TZ[%d] is unavailable mode %d\n", data->id, mode);
+	}
+}
+
+static ssize_t
+tmu_mode_store(struct device *dev, struct device_attribute *devattr,
+		const char *buf, size_t count)
+{
+	struct platform_device *pdev = to_platform_device(dev);
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+	u32 mode;
+
+	if (kstrtou32(buf, 10, &mode))
+		return -EINVAL;
+
+	exynos_acpm_tmu_set_tmu_mode(data->id, mode);
+
+	return count;
+}
+
+
+static ssize_t
+polling_stop_show(struct device *dev, struct device_attribute *devattr,
+		char *buf)
+{
+	struct platform_device *pdev = to_platform_device(dev);
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+
+	s64 polling_delay, switched_on;
+	s64 is_running;
+
+	if (data->use_pi_thermal) {
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_PI_IS_RUNNING, &is_running);
+		if (is_running) {
+			exynos_acpm_tmu_get_pi_params(data->id,
+					TMU_DATA_CUR_POLLING_DELAY, &polling_delay);
+			exynos_acpm_tmu_get_pi_params(data->id,
+					TMU_DATA_SWITCHED_ON, &switched_on);
+			return snprintf(buf, PAGE_SIZE, "switch: %d, delay: %d\n",
+					(int)switched_on, (int)polling_delay);
+		} else {
+			return snprintf(buf, PAGE_SIZE, "Stopped pi polling\n");
+		}
+	} else {
+		return snprintf(buf, PAGE_SIZE, "Not pi thermal zone\n");
+	}
+}
+
+static ssize_t
+polling_stop_store(struct device *dev, struct device_attribute *devattr,
+		const char *buf, size_t count)
+{
+	struct platform_device *pdev = to_platform_device(dev);
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+	u32 polling;
+
+	if (!data->use_pi_thermal)
+		return -EIO;
+
+	if (kstrtou32(buf, 10, &polling))
+		return -EINVAL;
+
+	if (polling == 1)
+		exynos_acpm_tmu_stop_pi_polling(data->id);
+	else if (polling == 0)
+		exynos_acpm_tmu_start_pi_polling(data->id);
+	else
+		return -EIO;
+
+	return count;
+}
+
+static ssize_t
+cooling_dev_state_show(struct device *dev, struct device_attribute *devattr,
+		char *buf)
+{
+	struct platform_device *pdev = to_platform_device(dev);
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+	struct thermal_zone_device *tzd = data->tzd;
+	struct thermal_instance *instance;
+	unsigned long state_list[16] = {-1, -1, -1, -1, -1, -1, -1, -1,
+					-1, -1, -1, -1, -1, -1, -1, -1};
+	unsigned long freq_list[16] = {-1, -1, -1, -1, -1, -1, -1, -1,
+					-1, -1, -1, -1, -1, -1, -1, -1};
+	int idx = 0;
+
+	list_for_each_entry(instance, &tzd->thermal_instances, tz_node) {
+		if (instance->cdev) {
+			instance->cdev->ops->get_cur_state(instance->cdev,
+					&state_list[idx]);
+			exynos_acpm_tmu_cdev_get_cur_freq(instance->cdev->id,
+					&freq_list[idx]);
+			idx++;
+		}
+	}
+
+	return snprintf(buf, PAGE_SIZE,
+			"%8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld\n%8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld %8ld\n",
+			state_list[0], state_list[1], state_list[2], state_list[3],
+			state_list[4], state_list[5], state_list[6], state_list[7],
+			state_list[8], state_list[9], state_list[10], state_list[11],
+			state_list[12], state_list[13], state_list[14], state_list[15],
+			freq_list[0], freq_list[1], freq_list[2], freq_list[3],
+			freq_list[4], freq_list[5], freq_list[6], freq_list[7],
+			freq_list[8], freq_list[9], freq_list[10], freq_list[11],
+			freq_list[12], freq_list[13], freq_list[14], freq_list[15]);
+}
+#endif
+
+static const struct thermal_zone_device_ops exynos_sensor_ops = {
 	.get_temp = exynos_get_temp,
+	.set_trip_temp = exynos_tmu_set_trip_temp,
 	.set_emul_temp = exynos_tmu_set_emulation,
 	.get_trend = exynos_get_trend,
 };
@@ -1514,6 +2324,13 @@ hotplug_out_temp_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	int hotplug_out_threshold;
+
+	exynos_acpm_tmu_get_tmu_data(data->id, TMU_DATA_HOTPLUG_OUT_THRESHOLD,
+			&hotplug_out_threshold);
+	data->hotplug_out_threshold = hotplug_out_threshold;
+#endif
 	return snprintf(buf, PAGE_SIZE, "%d\n", data->hotplug_out_threshold);
 }
 
@@ -1531,7 +2348,10 @@ hotplug_out_temp_store(struct device *dev, struct device_attribute *devattr,
 		mutex_unlock(&data->lock);
 		return -EINVAL;
 	}
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_HOTPLUG_OUT_THRESHOLD,
+			0, hotplug_out);
+#endif
 	data->hotplug_out_threshold = hotplug_out;
 
 	mutex_unlock(&data->lock);
@@ -1546,6 +2366,13 @@ hotplug_in_temp_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	int hotplug_in_threshold;
+
+	exynos_acpm_tmu_get_tmu_data(data->id, TMU_DATA_HOTPLUG_IN_THRESHOLD,
+			&hotplug_in_threshold);
+	data->hotplug_in_threshold = hotplug_in_threshold;
+#endif
 	return snprintf(buf, PAGE_SIZE, "%d\n", data->hotplug_in_threshold);
 }
 
@@ -1563,7 +2390,10 @@ hotplug_in_temp_store(struct device *dev, struct device_attribute *devattr,
 		mutex_unlock(&data->lock);
 		return -EINVAL;
 	}
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_HOTPLUG_IN_THRESHOLD,
+			0, hotplug_in);
+#endif
 	data->hotplug_in_threshold = hotplug_in;
 
 	mutex_unlock(&data->lock);
@@ -1571,6 +2401,8 @@ hotplug_in_temp_store(struct device *dev, struct device_attribute *devattr,
 	return count;
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+#else
 static ssize_t
 sustainable_power_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
@@ -1578,10 +2410,20 @@ sustainable_power_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
-	if (data->pi_param)
-		return sprintf(buf, "%u\n", data->pi_param->sustainable_power);
-	else
+	if (data->pi_param) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		s64 sustainable_power;
+
+		exynos_acpm_tmu_get_pi_params(data->id,
+				TMU_DATA_SUSTAINABLE_POWER,
+				&sustainable_power);
+		data->pi_param->sustainable_power = (int) sustainable_power;
+#endif
+		return sprintf(buf, "%u\n",
+				(int) data->pi_param->sustainable_power);
+	} else {
 		return -EIO;
+	}
 }
 
 static ssize_t
@@ -1597,12 +2439,15 @@ sustainable_power_store(struct device *dev, struct device_attribute *devattr,
 
 	if (kstrtou32(buf, 10, &sustainable_power))
 		return -EINVAL;
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_SUSTAINABLE_POWER,
+			0, sustainable_power);
+#endif
 	data->pi_param->sustainable_power = sustainable_power;
 
 	return count;
 }
-
+#endif
 static ssize_t
 temp_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
@@ -1621,6 +2466,7 @@ temp_show(struct device *dev, struct device_attribute *devattr,
 			data.val[4], data.val[5], data.val[6], data.val[7]);
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static ssize_t
 use_boost_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
@@ -1628,6 +2474,12 @@ use_boost_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	s64 use_boost;
+
+	exynos_acpm_tmu_get_boost_param(data->id, BOOST_USE_BOOST, &use_boost);
+	data->boost_param.use_boost = (bool)use_boost;
+#endif
 	return sprintf(buf, "%u\n", data->boost_param.use_boost);
 }
 
@@ -1642,10 +2494,14 @@ use_boost_store(struct device *dev, struct device_attribute *devattr,
 	if (kstrtou32(buf, 10, &use_boost))
 		return -EINVAL;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		exynos_acpm_tmu_set_boost_param(data->id, BOOST_USE_BOOST, use_boost);
+#endif
 	data->boost_param.use_boost = !!use_boost;
 
 	return count;
 }
+#endif
 
 static ssize_t
 emergency_frequency_show(struct device *dev, struct device_attribute *devattr,
@@ -1654,10 +2510,18 @@ emergency_frequency_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
-	if (data)
-		return sprintf(buf, "%u\n", data->emergency_frequency);
-	else
+	int emergency_frequency = data->emergency_frequency;
+
+	if (data) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		exynos_acpm_tmu_get_tmu_data(data->id, TMU_DATA_EMERGENCY_FREQ,
+				&emergency_frequency);
+		data->emergency_frequency = emergency_frequency;
+#endif
+		return sprintf(buf, "%u\n", emergency_frequency);
+	} else {
 		return -EIO;
+	}
 }
 
 static ssize_t
@@ -1673,16 +2537,29 @@ emergency_frequency_store(struct device *dev, struct device_attribute *devattr,
 
 	data->emergency_frequency = emergency_frequency;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_EMERGENCY_FREQ, 0,
+			data->emergency_frequency);
+#endif
+
 	return count;
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static ssize_t
 use_boost_sync_show(struct device *dev, struct device_attribute *devattr,
-		       char *buf)
+		char *buf)
 {
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	s64 use_boost_sync;
+
+	exynos_acpm_tmu_get_boost_param(data->id, BOOST_USE_BOOST_SYNC,
+			&use_boost_sync);
+	data->boost_param.use_boost_sync = (bool)use_boost_sync;
+#endif
 	return sprintf(buf, "%u\n", data->boost_param.use_boost_sync);
 }
 
@@ -1697,11 +2574,17 @@ use_boost_sync_store(struct device *dev, struct device_attribute *devattr,
 	if (kstrtou32(buf, 10, &use_boost_sync))
 		return -EINVAL;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_boost_param(data->id, BOOST_USE_BOOST_SYNC,
+			use_boost_sync);
+#endif
 	data->boost_param.use_boost_sync = !!use_boost_sync;
 
 	return count;
 }
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static ssize_t
 boost_mode_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
@@ -1709,6 +2592,13 @@ boost_mode_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	s64 boost_mode;
+
+	exynos_acpm_tmu_get_boost_param(data->id, BOOST_BOOST_MODE,
+			&boost_mode);
+	data->boost_param.boost_mode = (enum exynos_tmu_boost_mode)boost_mode;
+#endif
 	return sprintf(buf, "%d\n", data->boost_param.boost_mode);
 }
 
@@ -1728,7 +2618,9 @@ boost_mode_store(struct device *dev, struct device_attribute *devattr,
 
 	return count;
 }
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static ssize_t
 boost_mode_duration_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
@@ -1736,6 +2628,13 @@ boost_mode_duration_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	s64 boost_mode_duration;
+
+	exynos_acpm_tmu_get_boost_param(data->id, BOOST_BOOST_MODE_DURATION,
+			&boost_mode_duration);
+	data->boost_param.boost_mode_duration = boost_mode_duration;
+#endif
 	return sprintf(buf, "%u\n", data->boost_param.boost_mode_duration / NSEC_PER_SEC);
 }
 
@@ -1750,17 +2649,30 @@ boost_mode_duration_store(struct device *dev, struct device_attribute *devattr,
 	if (kstrtou32(buf, 10, &boost_mode_duration))
 		return -EINVAL;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_boost_param(data->id, BOOST_BOOST_MODE_DURATION,
+			boost_mode_duration);
+#endif
 	data->boost_param.boost_mode_duration = boost_mode_duration * NSEC_PER_SEC;
 
 	return count;
 }
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static ssize_t
 throttle_mode_duration_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
 {
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	s64 throttle_mode_duration;
+
+	exynos_acpm_tmu_get_boost_param(data->id, BOOST_THROTTLE_MODE_DURATION,
+			&throttle_mode_duration);
+	data->boost_param.throttle_mode_duration = throttle_mode_duration;
+#endif
 
 	return sprintf(buf, "%u\n", data->boost_param.throttle_mode_duration / NSEC_PER_SEC);
 }
@@ -1776,11 +2688,17 @@ throttle_mode_duration_store(struct device *dev, struct device_attribute *devatt
 	if (kstrtou32(buf, 10, &throttle_mode_duration))
 		return -EINVAL;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_boost_param(data->id, BOOST_THROTTLE_MODE_DURATION,
+			throttle_mode_duration);
+#endif
 	data->boost_param.throttle_mode_duration = throttle_mode_duration * NSEC_PER_SEC;
 
 	return count;
 }
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static ssize_t
 throttle_mode_sustainable_power_show(struct device *dev, struct device_attribute *devattr,
 		       char *buf)
@@ -1788,6 +2706,13 @@ throttle_mode_sustainable_power_show(struct device *dev, struct device_attribute
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	s64 throttle_mode_sustainable_power;
+
+	exynos_acpm_tmu_get_boost_param(data->id, BOOST_THROTTLE_MODE_SUSTAINABLE_POWER,
+			&throttle_mode_sustainable_power);
+	data->boost_param.throttle_mode_sustainable_power = throttle_mode_sustainable_power;
+#endif
 	return sprintf(buf, "%u\n", data->boost_param.throttle_mode_sustainable_power);
 }
 
@@ -1802,10 +2727,15 @@ throttle_mode_sustainable_power_store(struct device *dev, struct device_attribut
 	if (kstrtou32(buf, 10, &throttle_mode_sustainable_power))
 		return -EINVAL;
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_boost_param(data->id, BOOST_THROTTLE_MODE_SUSTAINABLE_POWER,
+			throttle_mode_sustainable_power);
+#endif
 	data->boost_param.throttle_mode_sustainable_power = throttle_mode_sustainable_power;
 
 	return count;
 }
+#endif
 
 static ssize_t thermal_log_show(struct file *file, struct kobject *kobj,
 		struct bin_attribute *attr, char *buf, loff_t offset, size_t count)
@@ -1827,8 +2757,14 @@ static ssize_t thermal_log_show(struct file *file, struct kobject *kobj,
 
 	for ( ; i < log_len; i++) {
 		log = dss_get_thermal_log_iter(i + front);
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+		len = snprintf(str, sizeof(str), "%llu %s %3d'C, %4uMHz, %4umV, flag=%d, state=%2u, t_coef=%d, f_coef=%d\n",
+				log->time, log->cooling_device, log->temp, log->freq,
+				log->power, (log->state >> 8) & 0xFF, log->state & 0xFF,
+				log->t_coef, log->f_coef);
+#else
 		len = snprintf(str, sizeof(str), "%llu %d %s %d %llu\n", log->time, log->cpu, log->cooling_device, log->temp, log->cooling_state);
-
+#endif
 		if (len + printed <= count) {
 			memcpy(buf + printed, str, len);
 			printed += len;
@@ -1849,7 +2785,12 @@ static ssize_t thermal_status_show(struct kobject *kobj, struct kobj_attribute *
 			thermal_status_level[0], thermal_status_level[1],
 			thermal_status_level[2]);
 	list_for_each_entry(devnode, &dtm_dev_list, node) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		if (devnode->tzd)
+			thermal_zone_device_update(devnode->tzd, THERMAL_EVENT_UNSPECIFIED);
+#else
 		exynos_report_trigger(devnode);
+#endif
 		mutex_lock(&devnode->lock);
 		count += snprintf(buf + count, PAGE_SIZE, "%6s %10llu %10llu %10llu\n",
 				devnode->tmu_name, devnode->thermal_status[0],
@@ -1869,9 +2810,7 @@ static struct bin_attribute thermal_log_bin_attr = {
 	.read = thermal_log_show,
 };
 
-static struct kobj_attribute thermal_status_attr = __ATTR(thermal_status, 0440, thermal_status_show, NULL);
-
-#ifdef CONFIG_SEC_PM
+#if IS_ENABLED(CONFIG_SEC_PM)
 static ssize_t time_in_state_json_show(struct kobject *kobj,
 			struct kobj_attribute *attr, char *buf)
 {
@@ -1896,10 +2835,90 @@ static ssize_t time_in_state_json_show(struct kobject *kobj,
 
 	return count;
 }
-
 static struct kobj_attribute
+
 time_in_state_json_attr = __ATTR_RO_MODE(time_in_state_json, 0440);
 #endif /* CONFIG_SEC_PM */
+
+static struct kobj_attribute thermal_status_attr = __ATTR(thermal_status, 0440, thermal_status_show, NULL);
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#define create_s32_param_attr(name, pos)					\
+	static ssize_t								\
+name##_show(struct device *dev, struct device_attribute *devattr, 		\
+		char *buf)							\
+{										\
+	struct platform_device *pdev = to_platform_device(dev);			\
+	struct exynos_tmu_data *data = platform_get_drvdata(pdev);		\
+										\
+	if (data->pi_param) {							\
+		s64 name;							\
+										\
+		exynos_acpm_tmu_get_pi_params(data->id, pos, &name);		\
+		data->pi_param->name = (int)name;				\
+										\
+		return sprintf(buf, "%d\n", data->pi_param->name);		\
+	} else {								\
+		return -EIO;							\
+	}									\
+}										\
+										\
+	static ssize_t								\
+	name##_store(struct device *dev, struct device_attribute *devattr, 	\
+			const char *buf, size_t count)				\
+	{									\
+		struct platform_device *pdev = to_platform_device(dev);		\
+		struct exynos_tmu_data *data = platform_get_drvdata(pdev);	\
+		s32 value;							\
+										\
+		if (!data->pi_param)						\
+			return -EIO;						\
+										\
+		if (kstrtos32(buf, 10, &value))					\
+			return -EINVAL;						\
+										\
+		exynos_acpm_tmu_set_tmu_data(data->id, pos, 0, value);		\
+		data->pi_param->name = value;					\
+										\
+		return count;							\
+	}									\
+	static DEVICE_ATTR_RW(name)
+
+#define create_s32_boost_param_attr(name, pos)					\
+	static ssize_t								\
+	name##_show(struct device *dev, struct device_attribute *devattr, 	\
+			char *buf)							\
+	{									\
+		struct platform_device *pdev = to_platform_device(dev);			\
+		struct exynos_tmu_data *data = platform_get_drvdata(pdev);		\
+		s64 name;								\
+		\
+		exynos_acpm_tmu_get_boost_param(data->id, pos, &name);			\
+		\
+		data->boost_param.name = (s32)name;					\
+		\
+		return sprintf(buf, "%d\n", data->boost_param.name);		\
+	}									\
+	\
+	static ssize_t								\
+	name##_store(struct device *dev, struct device_attribute *devattr, 	\
+			const char *buf, size_t count)					\
+	{									\
+		struct platform_device *pdev = to_platform_device(dev);		\
+		struct exynos_tmu_data *data = platform_get_drvdata(pdev);	\
+		s32 value;							\
+		\
+		if (kstrtos32(buf, 10, &value))					\
+		return -EINVAL;						\
+		\
+		exynos_acpm_tmu_set_boost_param(data->id, pos, value);		\
+		data->boost_param.name = value;					\
+		\
+		return count;							\
+	}									\
+	static DEVICE_ATTR_RW(name)
+
+#else
 
 #define create_s32_param_attr(name)						\
 	static ssize_t								\
@@ -1935,7 +2954,7 @@ time_in_state_json_attr = __ATTR_RO_MODE(time_in_state_json, 0440);
 	}									\
 	static DEVICE_ATTR_RW(name)
 
-#define create_s32_boost_param_attr(name)						\
+#define create_s32_boost_param_attr(name)					\
 	static ssize_t								\
 	name##_show(struct device *dev, struct device_attribute *devattr, 	\
 		char *buf)							\
@@ -1962,30 +2981,64 @@ time_in_state_json_attr = __ATTR_RO_MODE(time_in_state_json, 0440);
 		return count;							\
 	}									\
 	static DEVICE_ATTR_RW(name)
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static DEVICE_ATTR(cooling_dev_state, S_IWUSR | S_IRUGO, cooling_dev_state_show, NULL);
+static DEVICE_ATTR(polling_stop, S_IWUSR | S_IRUGO, polling_stop_show,
+		polling_stop_store);
+static DEVICE_ATTR(tmu_mode, S_IWUSR | S_IRUGO, tmu_mode_show, tmu_mode_store);
+#endif
 static DEVICE_ATTR(hotplug_out_temp, S_IWUSR | S_IRUGO, hotplug_out_temp_show,
 		hotplug_out_temp_store);
 
 static DEVICE_ATTR(hotplug_in_temp, S_IWUSR | S_IRUGO, hotplug_in_temp_show,
 		hotplug_in_temp_store);
 
-static DEVICE_ATTR_RW(sustainable_power);
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 static DEVICE_ATTR_RW(throttle_mode_sustainable_power);
+
 static DEVICE_ATTR_RW(use_boost);
 static DEVICE_ATTR_RW(use_boost_sync);
 static DEVICE_ATTR_RW(boost_mode_duration);
 static DEVICE_ATTR_RW(throttle_mode_duration);
 static DEVICE_ATTR_RW(boost_mode);
+#endif
 static DEVICE_ATTR_RW(emergency_frequency);
 static DEVICE_ATTR(temp, S_IRUGO, temp_show, NULL);
 
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+#else
+static DEVICE_ATTR_RW(sustainable_power);
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+create_s32_param_attr(k_po, TMU_DATA_K_PO);
+create_s32_param_attr(k_pu, TMU_DATA_K_PU);
+create_s32_param_attr(k_i, TMU_DATA_K_I);
+create_s32_param_attr(i_max, TMU_DATA_I_MAX);
+create_s32_param_attr(integral_cutoff, TMU_DATA_INTEGRAL_CUTOFF);
+create_s32_param_attr(k_d, TMU_DATA_K_D);
+#else
 create_s32_param_attr(k_po);
 create_s32_param_attr(k_pu);
 create_s32_param_attr(k_i);
-create_s32_param_attr(k_d);
 create_s32_param_attr(i_max);
 create_s32_param_attr(integral_cutoff);
+create_s32_param_attr(k_d);
+#endif
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+create_s32_boost_param_attr(boost_mode_threshold, BOOST_BOOST_MODE_THRESHOLD);
+create_s32_boost_param_attr(boost_mode_exit_threshold, BOOST_BOOST_MODE_EXIT_THRESHOLD);
+create_s32_boost_param_attr(throttle_mode_threshold, BOOST_THROTTLE_MODE_THRESHOLD);
+create_s32_boost_param_attr(throttle_mode_control_temp, BOOST_THROTTLE_MODE_CONTROL_TEMP);
+create_s32_boost_param_attr(throttle_mode_switch_on, BOOST_THROTTLE_MODE_SWITCH_ON);
+create_s32_boost_param_attr(throttle_mode_dfs_temp, BOOST_THROTTLE_MODE_DFS_TEMP);
+create_s32_boost_param_attr(throttle_mode_trip_2_temp, BOOST_THROTTLE_MODE_TRIP_2_TEMP);
+create_s32_boost_param_attr(throttle_mode_trip_3_temp, BOOST_THROTTLE_MODE_TRIP_3_TEMP);
+create_s32_boost_param_attr(throttle_mode_trip_4_temp, BOOST_THROTTLE_MODE_TRIP_4_TEMP);
+#else
 create_s32_boost_param_attr(boost_mode_threshold);
 create_s32_boost_param_attr(boost_mode_exit_threshold);
 create_s32_boost_param_attr(throttle_mode_threshold);
@@ -1995,18 +3048,29 @@ create_s32_boost_param_attr(throttle_mode_dfs_temp);
 create_s32_boost_param_attr(throttle_mode_trip_2_temp);
 create_s32_boost_param_attr(throttle_mode_trip_3_temp);
 create_s32_boost_param_attr(throttle_mode_trip_4_temp);
+#endif
+#endif
 
 static struct attribute *exynos_tmu_attrs[] = {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	&dev_attr_cooling_dev_state.attr,
+	&dev_attr_polling_stop.attr,
+	&dev_attr_tmu_mode.attr,
+#endif
 	&dev_attr_hotplug_out_temp.attr,
 	&dev_attr_hotplug_in_temp.attr,
-	&dev_attr_sustainable_power.attr,
 	&dev_attr_emergency_frequency.attr,
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+#else
+	&dev_attr_sustainable_power.attr,
 	&dev_attr_k_po.attr,
 	&dev_attr_k_pu.attr,
 	&dev_attr_k_i.attr,
 	&dev_attr_k_d.attr,
 	&dev_attr_i_max.attr,
 	&dev_attr_integral_cutoff.attr,
+#endif
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 	&dev_attr_boost_mode_threshold.attr,
 	&dev_attr_throttle_mode_threshold.attr,
 	&dev_attr_throttle_mode_control_temp.attr,
@@ -2022,6 +3086,7 @@ static struct attribute *exynos_tmu_attrs[] = {
 	&dev_attr_throttle_mode_trip_3_temp.attr,
 	&dev_attr_throttle_mode_trip_4_temp.attr,
 	&dev_attr_throttle_mode_dfs_temp.attr,
+#endif
 	&dev_attr_temp.attr,
 	NULL,
 };
@@ -2050,7 +3115,7 @@ static int exynos_tmu_ect_get_param(struct ect_pidtm_block *pidtm_block, char *n
 
 #define parse_ect_get_boost_param(name, coeff)										\
 	if ((value = exynos_tmu_ect_get_param(pidtm_block, #name)) != -1) {		\
-			pr_info("Parse from ECT ##name##: %d\n", value);			\
+			pr_info("Parse from ECT "#name": %d\n", value);			\
 			data->boost_param.name = value * (coeff);				\
 		}
 
@@ -2151,6 +3216,9 @@ static int exynos_tmu_parse_ect(struct exynos_tmu_data *data)
 
 		params = data->pi_param;
 
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+		pr_info("%s: now use EA DTM\n", __func__);
+#else
 		if ((value = exynos_tmu_ect_get_param(pidtm_block, "k_po")) != -1) {
 			pr_info("Parse from ECT k_po: %d\n", value);
 			params->k_po = int_to_frac(value);
@@ -2192,7 +3260,7 @@ static int exynos_tmu_parse_ect(struct exynos_tmu_data *data)
 			params->sustainable_power = value;
 		} else
 			pr_err("Fail to parse p_control_t parameter\n");
-
+#endif
 		if ((value = exynos_tmu_ect_get_param(pidtm_block, "hotplug_out_threshold")) != -1) {
 			pr_info("Parse from ECT hotplug_out_threshold: %d\n", value);
 			hotplug_out_threshold = value;
@@ -2264,6 +3332,7 @@ static int exynos_tmu_parse_ect(struct exynos_tmu_data *data)
 			data->limited_threshold_release_2 = limited_threshold_release;
 		}
 
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 		parse_ect_get_boost_param(boost_mode_threshold, MCELSIUS);
 		parse_ect_get_boost_param(boost_mode_exit_threshold, MCELSIUS);
 		parse_ect_get_boost_param(throttle_mode_threshold, MCELSIUS);
@@ -2273,12 +3342,14 @@ static int exynos_tmu_parse_ect(struct exynos_tmu_data *data)
 		parse_ect_get_boost_param(throttle_mode_control_temp, MCELSIUS);
 		parse_ect_get_boost_param(throttle_mode_switch_on, MCELSIUS);
 		parse_ect_get_boost_param(throttle_mode_dfs_temp, MCELSIUS);
-
+#endif
 		if (hotplug_out_threshold != 0 && hotplug_in_threshold != 0) {
 			data->hotplug_out_threshold = hotplug_out_threshold;
 			data->hotplug_in_threshold = hotplug_in_threshold;
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 			parse_ect_get_boost_param(throttle_mode_hp_in_threshold, MCELSIUS);
 			parse_ect_get_boost_param(throttle_mode_hp_out_threshold, MCELSIUS);
+#endif
 			data->hotplug_enable = true;
 		} else {
 			data->hotplug_enable = false;
@@ -2286,6 +3357,200 @@ static int exynos_tmu_parse_ect(struct exynos_tmu_data *data)
 	}
 	return 0;
 };
+#endif
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
+static void exynos_tmu_set_boost_param(struct exynos_tmu_data *data)
+{
+	struct exynos_boost_param *boost_param = &data->boost_param;
+
+	if (boost_param->use_boost) {
+		exynos_acpm_tmu_set_boost_param(data->id, BOOST_USE_BOOST,
+				boost_param->use_boost);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_BOOST_MODE_THRESHOLD,
+				boost_param->boost_mode_threshold);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_BOOST_MODE_EXIT_THRESHOLD,
+				boost_param->boost_mode_exit_threshold);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_THRESHOLD,
+				boost_param->throttle_mode_threshold);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_CONTROL_TEMP,
+				boost_param->throttle_mode_control_temp);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_SWITCH_ON,
+				boost_param->throttle_mode_switch_on);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_DFS_TEMP,
+				boost_param->throttle_mode_dfs_temp);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_SUSTAINABLE_POWER,
+				boost_param->throttle_mode_sustainable_power);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_HP_IN_THRESHOLD,
+				boost_param->throttle_mode_hp_in_threshold);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_HP_OUT_THRESHOLD,
+				boost_param->throttle_mode_hp_out_threshold);
+	} else if (boost_param->use_boost_sync) {
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_USE_BOOST_SYNC,
+				boost_param->use_boost_sync);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_TRIP_2_TEMP,
+				boost_param->throttle_mode_trip_2_temp);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_TRIP_3_TEMP,
+				boost_param->throttle_mode_trip_3_temp);
+		exynos_acpm_tmu_set_boost_param(data->id,
+				BOOST_THROTTLE_MODE_TRIP_4_TEMP,
+				boost_param->throttle_mode_trip_4_temp);
+	}
+}
+#endif
+static void exynos_tmu_set_tmu_data(struct exynos_tmu_data *data)
+{
+	struct thermal_zone_device *tz = data->tzd;
+	int i, temp, hyst, ntrips;
+	enum thermal_trip_type type;
+
+	ntrips = of_thermal_get_ntrips(tz);
+	exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_TRIP_COUNT, 0, ntrips);
+
+	for (i = 0; i < ntrips; i++) {
+		tz->ops->get_trip_type(tz, i, &type);
+		tz->ops->get_trip_temp(tz, i, &temp);
+		if (tz->ops->get_trip_hyst) {
+			tz->ops->get_trip_hyst(tz, i, &hyst);
+			exynos_acpm_tmu_set_tmu_data(data->id,
+					TMU_DATA_TRIP_HYST,
+					i, hyst / MCELSIUS);
+		}
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_TRIP_TEMP,
+				i, temp / MCELSIUS);
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_TRIP_TYPE,
+				i, type);
+	}
+
+	if (data->hotplug_enable) {
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_HOTPLUG_ENABLE,
+				0, data->hotplug_enable);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_HOTPLUG_OUT_THRESHOLD,
+				0, data->hotplug_out_threshold);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_HOTPLUG_IN_THRESHOLD,
+				0, data->hotplug_in_threshold);
+	}
+
+	if (data->limited_frequency) {
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_FREQ,
+				0, data->limited_frequency);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_THRESHOLD,
+				0, data->limited_threshold);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_THRESHOLD_REL,
+				0, data->limited_threshold_release);
+	} else if (data->limited_frequency_2) {
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_FREQ,
+				0, data->limited_frequency);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_THRESHOLD,
+				0, data->limited_threshold);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_THRESHOLD_REL,
+				0, data->limited_threshold_release);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_FREQ2,
+				0, data->limited_frequency_2);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_THRESHOLD2,
+				0, data->limited_threshold_2);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_LIMITED_THRESHOLD_REL2,
+				0, data->limited_threshold_release_2);
+	}
+
+	if (data->emergency_frequency) {
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_EMERGENCY_FREQ,
+				0, data->emergency_frequency);
+	}
+
+	if (data->emergency_frequency_1) {
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_EMERGENCY_FREQ1,
+				0, data->emergency_frequency_1);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_EMERGENCY_FREQ2,
+				0, data->emergency_frequency_2);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_EMERGENCY_FREQ3,
+				0, data->emergency_frequency_3);
+	}
+
+	exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_INIT_DONE, 0, true);
+}
+
+static void exynos_tmu_set_pi_params(struct exynos_tmu_data *data)
+{
+	struct exynos_pi_param *params = data->pi_param;
+
+	if (data->use_pi_thermal) {
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_USE_PI_THERMAL,
+				0, data->use_pi_thermal);
+		if (data->use_sync_pi_thermal) {
+			exynos_acpm_tmu_set_tmu_data(data->id,
+					TMU_DATA_USE_SYNC_PI_THERMAL,
+					0, data->use_sync_pi_thermal);
+		}
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_TRIP_SWITCH_ON,
+				0, params->trip_switch_on);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_TRIP_CONTROL_TEMP,
+				0, params->trip_control_temp);
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+#else
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_SUSTAINABLE_POWER,
+				0, params->sustainable_power);
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_K_PO,
+				0, params->k_po);
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_K_PU,
+				0, params->k_pu);
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_K_I,
+				0, params->k_i);
+		if (params->k_d) {
+			exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_K_D,
+					0, params->k_d);
+		}
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_I_MAX,
+				0, params->i_max);
+		exynos_acpm_tmu_set_tmu_data(data->id, TMU_DATA_INTEGRAL_CUTOFF,
+				0, params->integral_cutoff);
+#endif
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_POLLING_DELAY_ON,
+				0, params->polling_delay_on);
+		exynos_acpm_tmu_set_tmu_data(data->id,
+				TMU_DATA_POLLING_DELAY_OFF,
+				0, params->polling_delay_off);
+	}
+}
+
+static void exynos_tmu_register_hotplug_request(struct exynos_tmu_data *data)
+{
+	snprintf(data->cpuhp_name, THERMAL_NAME_LENGTH, "DTM_%s", data->tmu_name);
+#if IS_ENABLED(CONFIG_SCHED_EMS)
+	ecs_request_register(data->cpuhp_name, cpu_possible_mask, ECS_MAX);
+#endif
+}
 #endif
 
 #if defined(CONFIG_MALI_DEBUG_KERNEL_SYSFS)
@@ -2296,11 +3561,15 @@ static int exynos_thermal_create_debugfs(void);
 static int exynos_tmu_probe(struct platform_device *pdev)
 {
 	struct exynos_tmu_data *data;
+	int ret;
+	struct kobject *kobj;
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	struct device_node *np;
+#else
 	struct task_struct *thread;
 	struct sched_param param = { .sched_priority = MAX_RT_PRIO / 4 - 1 };
-	int ret;
 	unsigned int irq_flags = IRQF_SHARED;
-	struct kobject *kobj;
+#endif
 
 	data = devm_kzalloc(&pdev->dev, sizeof(struct exynos_tmu_data),
 					GFP_KERNEL);
@@ -2316,12 +3585,26 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 
 #if IS_ENABLED(CONFIG_EXYNOS_ACPM_THERMAL)
 	if (list_empty(&dtm_dev_list)) {
-		exynos_acpm_tmu_init();
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		np = of_find_node_by_name(NULL, "acpm_noti_tmu");
+		if (np) {
+			int size, ch_num;
+			ret = esca_ipc_request_channel(np,
+					exynos_tmu_callback_func,
+					&ch_num, &size);
+			if (ret) {
+				dev_err(&pdev->dev, "Failed to initialize esca ipc\n");
+				goto err_sensor;
+			}
+			pr_info("[esca_acpm_tmu] found node, ch %d\n", ch_num);
+		}
+#endif
+		exynos_acpm_tmu_init(NULL);
 		exynos_acpm_tmu_set_init(&cap);
 	}
 #endif
 
-	data->tzd = thermal_zone_of_sensor_register(&pdev->dev, 0, data,
+	data->tzd = devm_thermal_of_zone_register(&pdev->dev, 0, data,
 						    data->hotplug_enable ?
 						    &exynos_hotplug_sensor_ops :
 						    &exynos_sensor_ops);
@@ -2331,10 +3614,17 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 		goto err_sensor;
 	}
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_mode(data->id, THERMAL_DEVICE_DISABLED);
+#endif
 	thermal_zone_device_disable(data->tzd);
 
 #if IS_ENABLED(CONFIG_ECT)
 	exynos_tmu_parse_ect(data);
+#endif
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_tmu_set_tmu_data(data);
 #endif
 
 	ret = exynos_tmu_initialize(pdev);
@@ -2343,27 +3633,40 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 		goto err_thermal;
 	}
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	if (data->hotplug_enable)
+		exynos_tmu_register_hotplug_request(data);
+#else
 	ret = exynos_tmu_irq_work_init(pdev);
 	if (ret) {
 		dev_err(&pdev->dev, "cannot exynow tmu interrupt work initialize\n");
 		goto err_thermal;
 	}
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 #ifdef MULTI_IRQ_SUPPORT_ITMON
 	irq_flags |= IRQF_GIC_MULTI_TARGET;
 #endif
+#endif
 
 	if (data->use_pi_thermal) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		exynos_acpm_tmu_init_pi_work(data->id);
+#else
 		kthread_init_delayed_work(&data->pi_work, exynos_pi_polling);
+#endif
 	}
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	ret = devm_request_irq(&pdev->dev, data->irq, exynos_tmu_irq,
 			irq_flags, dev_name(&pdev->dev), data);
 	if (ret) {
 		dev_err(&pdev->dev, "Failed to request irq: %d\n", data->irq);
 		goto err_thermal;
 	}
-
+#endif
 	ret = sysfs_create_group(&pdev->dev.kobj, &exynos_tmu_attr_group);
 	if (ret)
 		dev_err(&pdev->dev, "cannot create exynos tmu attr group");
@@ -2374,33 +3677,56 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 	mutex_unlock(&data->lock);
 
 	if (list_is_singular(&dtm_dev_list)) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		ret = exynos_tmu_esca_callback_work_init(pdev);
+		if (ret)
+			return ret;
+
+		ret = exynos_tmu_polling_work_init(pdev);
+		if (ret)
+			return ret;
+#endif
 		exynos_thermal_create_debugfs();
 
 		if (data->hotplug_enable) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 			kthread_init_worker(&hotplug_worker);
 			thread = kthread_create(kthread_worker_fn, &hotplug_worker,
 					"thermal_hotplug_kworker");
 			kthread_bind(thread, 0);
 			sched_setscheduler_nocheck(thread, SCHED_FIFO, &param);
 			wake_up_process(thread);
+#endif
 		}
 
 		kobj = kobject_create_and_add("exynos-thermal", kernel_kobj);
-		sysfs_create_bin_file(kobj, &thermal_log_bin_attr);
-		sysfs_create_file(kobj, &thermal_status_attr.attr);
-#ifdef CONFIG_SEC_PM
-		sysfs_create_file(kobj, &time_in_state_json_attr.attr);
-#endif
+		if (sysfs_create_bin_file(kobj, &thermal_log_bin_attr))
+			dev_err(&pdev->dev, "Failed to create bin file\n");
+		if (sysfs_create_file(kobj, &thermal_status_attr.attr))
+			dev_err(&pdev->dev, "Failed to create thermal_status file\n");
+#if IS_ENABLED(CONFIG_SEC_PM)
+		if (sysfs_create_file(kobj, &time_in_state_json_attr.attr))
+			dev_err(&pdev->dev, "Failed to create time_in_state_json file\n");
+#endif /* CONFIG_SEC_PM */
 	}
 
 	if (data->use_pi_thermal) {
 		reset_pi_trips(data);
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		exynos_tmu_set_pi_params(data);
+#else
 		reset_pi_params(data);
+#endif
 		start_pi_polling(data, 0);
 	}
 
-	if (!IS_ERR(data->tzd))
+	if (!IS_ERR(data->tzd)) {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		exynos_acpm_tmu_set_tmu_mode(data->id, THERMAL_DEVICE_ENABLED);
+#endif
 		thermal_zone_device_enable(data->tzd);
+	}
 
 	data->nb.notifier_call = exynos_tmu_pm_notify;
 	register_pm_notifier(&data->nb);
@@ -2415,44 +3741,28 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 		exynos_isp_cooling_init();
 #endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL) && IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
+	exynos_tmu_set_boost_param(data);
+#endif
+
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
 	if (data->boost_param.use_boost) {
 		__exynos_tmu_set_boost_mode(data, BOOST_MODE, ktime_get());
 		__exynos_tmu_set_boost_mode(data, BOOT_MODE, ktime_get());
 	}
-
+#endif
 	exynos_tmu_control(pdev, true);
 #if IS_ENABLED(CONFIG_SEC_PM)
-	exynos_tmu_sec_pm_init();
-#endif
+	if (!tmu_sec_pm_init_done)
+		exynos_tmu_sec_pm_init();
+#endif /* CONFIG_SEC_PM */
 
 	return 0;
 
 err_thermal:
-	thermal_zone_of_sensor_unregister(&pdev->dev, data->tzd);
+	devm_thermal_of_zone_unregister(&pdev->dev, data->tzd);
 err_sensor:
 	return ret;
-}
-
-static int exynos_tmu_remove(struct platform_device *pdev)
-{
-	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
-	struct thermal_zone_device *tzd = data->tzd;
-	struct exynos_tmu_data *devnode;
-
-	thermal_zone_of_sensor_unregister(&pdev->dev, tzd);
-	exynos_tmu_control(pdev, false);
-
-	mutex_lock(&data->lock);
-	list_for_each_entry(devnode, &dtm_dev_list, node) {
-		if (devnode->id == data->id) {
-			list_del(&devnode->node);
-			num_of_devices--;
-			break;
-		}
-	}
-	mutex_unlock(&data->lock);
-
-	return 0;
 }
 
 #if IS_ENABLED(CONFIG_SEC_PM)
@@ -2477,12 +3787,18 @@ static int exynos_tmu_suspend(struct device *dev)
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
 	suspended_count++;
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_mode(data->id, THERMAL_DEVICE_DISABLED);
+
+	if (suspended_count == num_of_devices)
+		kthread_flush_work(&esca_tmu_cb.work);
+#else
 	disable_irq(data->irq);
 
 	if (data->hotplug_enable)
 		kthread_flush_work(&data->hotplug_work);
 	kthread_flush_work(&data->irq_work);
-
+#endif
 	cp_call_mode = is_aud_on() && cap.acpm_irq;
 	if (cp_call_mode) {
 		if (suspended_count == num_of_devices) {
@@ -2508,10 +3824,15 @@ static int exynos_tmu_suspend(struct device *dev)
 static int exynos_tmu_resume(struct device *dev)
 {
 	struct platform_device *pdev = to_platform_device(dev);
-	struct cpumask mask;
+
 #if IS_ENABLED(CONFIG_EXYNOS_ACPM_THERMAL)
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 	int temp, stat;
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_set_tmu_mode(data->id, THERMAL_DEVICE_ENABLED);
+#else
+	struct cpumask mask;
+#endif
 
 	if (suspended_count == num_of_devices)
 		exynos_acpm_tmu_set_resume();
@@ -2524,8 +3845,10 @@ static int exynos_tmu_resume(struct device *dev)
 
 	pr_info("%s: thermal zone %d temp %d stat %d\n",
 			__func__, data->tzd->id, temp, stat);
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	enable_irq(data->irq);
+#endif
 	suspended_count--;
 
 	if (!suspended_count)
@@ -2534,10 +3857,12 @@ static int exynos_tmu_resume(struct device *dev)
 	exynos_tmu_control(pdev, true);
 #endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	cpulist_parse("0-3", &mask);
 	cpumask_and(&mask, cpu_possible_mask, &mask);
 	set_cpus_allowed_ptr(data->thermal_worker.task, &mask);
-
+#endif
 	return 0;
 }
 
@@ -2556,7 +3881,6 @@ static struct platform_driver exynos_tmu_driver = {
 		.suppress_bind_attrs = true,
 	},
 	.probe = exynos_tmu_probe,
-	.remove	= exynos_tmu_remove,
 	.shutdown = exynos_tmu_shutdown,
 };
 
@@ -2664,6 +3988,24 @@ static const struct file_operations ipc_dump2_fops = {
 	.llseek = default_llseek,
 };
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+static int pi_trace_get(void *data, unsigned long long *val)
+{
+	exynos_acpm_tmu_get_pi_trace_mode(val);
+	return 0;
+}
+
+static int pi_trace_set(void *data, unsigned long long val)
+{
+	if (val != 0 && val != 1)
+		return 0;
+
+	exynos_acpm_tmu_set_pi_trace_mode(val);
+	return 0;
+}
+DEFINE_SIMPLE_ATTRIBUTE(pi_trace_fops, pi_trace_get, pi_trace_set, "%llu\n");
+#endif
+
 #endif
 
 static struct dentry *debugfs_root;
@@ -2681,14 +4023,15 @@ static int exynos_thermal_create_debugfs(void)
 	debugfs_create_file("log_print", 0644, debugfs_root, NULL, &log_print_fops);
 	debugfs_create_file("ipc_dump1", 0644, debugfs_root, NULL, &ipc_dump1_fops);
 	debugfs_create_file("ipc_dump2", 0644, debugfs_root, NULL, &ipc_dump2_fops);
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	debugfs_create_file("pi_trace", 0644, debugfs_root, NULL, &pi_trace_fops);
+#endif
 #endif
 	return 0;
 }
 
 #if IS_ENABLED(CONFIG_SEC_PM)
 #define NR_THERMAL_SENSOR_MAX	10
-
-static int tmu_sec_pm_init_done;
 
 static ssize_t exynos_tmu_get_curr_temp_all(char *buf)
 {
@@ -2699,7 +4042,7 @@ static ssize_t exynos_tmu_get_curr_temp_all(char *buf)
 
 	list_for_each_entry(data, &dtm_dev_list, node) {
 		if (data->id < NR_THERMAL_SENSOR_MAX) {
-			exynos_get_temp(data, &temp[data->id]);
+			exynos_get_temp(data->tzd, &temp[data->id]);
 			temp[data->id] /= 1000;
 
 			if (id_max < data->id)
@@ -2756,10 +4099,8 @@ static const struct attribute_group exynos_tmu_sec_pm_attr_grp = {
 static int exynos_tmu_sec_pm_init(void)
 {
 	int ret = 0;
+#if IS_ENABLED(CONFIG_DRV_SAMSUNG)
 	struct device *dev;
-
-	if (tmu_sec_pm_init_done)
-		return 0;
 
 	dev = sec_device_create(NULL, "exynos_tmu");
 
@@ -2773,16 +4114,18 @@ static int exynos_tmu_sec_pm_init(void)
 		pr_err("%s: failed to create sysfs group(%d)\n", __func__, ret);
 		goto err_create_sysfs;
 	}
+#endif
 
 	schedule_delayed_work(&tmu_log_work, 60 * HZ);
 	tmu_sec_pm_init_done = 1;
 
 	return ret;
-
+#if IS_ENABLED(CONFIG_DRV_SAMSUNG)
 err_create_sysfs:
 	sec_device_destroy(dev->devt);
 
 	return ret;
+#endif
 }
 #endif /* CONFIG_SEC_PM */
 

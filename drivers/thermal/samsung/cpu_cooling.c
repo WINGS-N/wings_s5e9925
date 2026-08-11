@@ -21,6 +21,8 @@
  *
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  */
+//TEST
+//TEST
 #include <linux/module.h>
 #include <linux/thermal.h>
 #include <linux/cpufreq.h>
@@ -31,7 +33,7 @@
 #include <linux/slab.h>
 #include <linux/cpu.h>
 #include <soc/samsung/cpu_cooling.h>
-#include <soc/samsung/debug-snapshot.h>
+#include <soc/samsung/exynos/debug-snapshot.h>
 
 #include <trace/events/thermal_exynos.h>
 
@@ -40,6 +42,8 @@
 #include <soc/samsung/freq-qos-tracer.h>
 #include "exynos_tmu.h"
 #include "../thermal_core.h"
+
+#include "exynos_acpm_tmu.h"
 
 extern int exynos_build_static_power_table(struct device_node *np, int **var_table,
 		unsigned int *var_volt_size, unsigned int *var_temp_size, char *tz_name);
@@ -68,6 +72,9 @@ extern int exynos_build_static_power_table(struct device_node *np, int **var_tab
 struct freq_table {
 	u32 frequency;
 	u32 power;
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	u32 volt_mv;
+#endif
 };
 
 /**
@@ -85,6 +92,67 @@ static DEFINE_MUTEX(cooling_list_lock);
 static LIST_HEAD(cpufreq_cdev_list);
 
 static BLOCKING_NOTIFIER_HEAD(cpu_notifier);
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+
+static void
+exynos_cpufreq_cdev_register(struct exynos_cpufreq_cooling_device *cpufreq_cdev)
+{
+	int id, i, j, size, var;
+	struct freq_table *freq_table = cpufreq_cdev->freq_table;
+	int num_cpus;
+	struct thermal_instance *instance;
+
+	id = cpufreq_cdev->id;
+
+	exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_ID, 0,
+			cpufreq_cdev->cdev->id);
+	exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_TZ_ID, 0,
+			cpufreq_cdev->tz->id);
+
+	exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_MAX, 0,
+			cpufreq_cdev->max_level);
+
+	exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_POWER_ACTOR, 0,
+			cpufreq_cdev->is_power_actor);
+
+	if (cpufreq_cdev->is_power_actor) {
+		for (i = 0; i <= cpufreq_cdev->max_level; i++) {
+			exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_FREQ, i,
+					freq_table[i].frequency);
+			exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_POWER, i,
+					freq_table[i].power);
+			exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_VOLT, i,
+					freq_table[i].volt_mv);
+		}
+
+		num_cpus = cpumask_weight(cpufreq_cdev->policy->related_cpus);
+		exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_NUM_CPU, 0, num_cpus);
+
+		exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_VAR_VOLT_SIZE, 0,
+				cpufreq_cdev->var_volt_size);
+		exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_VAR_TEMP_SIZE, 0,
+				cpufreq_cdev->var_temp_size);
+
+		size = cpufreq_cdev->var_temp_size;
+		for (i = 0; i < cpufreq_cdev->var_volt_size; i++) {
+			for (j = 0; j < cpufreq_cdev->var_temp_size; j++) {
+				var = cpufreq_cdev->var_table[i * size + j];
+				exynos_acpm_tmu_set_cpufreq_cdev(id, CPU_CDEV_VAR_TABLE,
+						i * size + j, var);
+			}
+		}
+	}
+
+	size = of_thermal_get_ntrips(cpufreq_cdev->tz);
+	for (i = 0; i < size; i++) {
+		instance = get_thermal_instance(cpufreq_cdev->tz,
+				cpufreq_cdev->cdev, i);
+		if (instance)
+			exynos_thermal_instance_update(instance);
+	}
+}
+#endif
 
 /* Below code defines functions to be used for cpufreq as cooling device */
 
@@ -108,6 +176,8 @@ static unsigned long get_level(struct exynos_cpufreq_cooling_device *cpufreq_cde
 	return level - 1;
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 /**
  ** cpufreq_cooling_get_level - for a given cpu, return the cooling level.
  ** @cpu: cpu for which the level is required
@@ -138,7 +208,7 @@ unsigned long cpufreq_cooling_get_level(unsigned int cpu, unsigned int freq)
 	return THERMAL_CSTATE_INVALID;
 }
 EXPORT_SYMBOL_GPL(cpufreq_cooling_get_level);
-
+#endif
 /**
  * update_freq_table() - Update the freq table with power numbers
  * @cpufreq_cdev:	the cpufreq cooling device in which to update the table
@@ -209,11 +279,16 @@ static int update_freq_table(struct exynos_cpufreq_cooling_device *cpufreq_cdev,
 
 		/* power is stored in mW */
 		freq_table[i].power = power;
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		freq_table[i].volt_mv = voltage_mv;
+#endif
 	}
 
 	return 0;
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 static int lookup_static_power(struct exynos_cpufreq_cooling_device *cpufreq_cdev,
 		unsigned long voltage, int temperature, u32 *power)
 {
@@ -290,37 +365,6 @@ static u32 cpu_power_to_freq(struct exynos_cpufreq_cooling_device *cpufreq_cdev,
 }
 
 /**
- * get_load() - get load for a cpu since last updated
- * @cpufreq_cdev:	&struct exynos_cpufreq_cooling_device for this cpu
- * @cpu:	cpu number
- * @cpu_idx:	index of the cpu in time_in_idle*
- *
- * Return: The average load of cpu @cpu in percentage since this
- * function was last called.
- */
-static u32 get_load(struct exynos_cpufreq_cooling_device *cpufreq_cdev, int cpu,
-		    int cpu_idx)
-{
-	u32 load;
-	u64 now, now_idle, delta_time, delta_idle;
-	struct time_in_idle *idle_time = &cpufreq_cdev->idle_time[cpu_idx];
-
-	now_idle = get_cpu_idle_time(cpu, &now, 0);
-	delta_idle = now_idle - idle_time->time;
-	delta_time = now - idle_time->timestamp;
-
-	if (delta_time <= delta_idle)
-		load = 0;
-	else
-		load = div64_u64(100 * (delta_time - delta_idle), delta_time);
-
-	idle_time->time = now_idle;
-	idle_time->timestamp = now;
-
-	return load;
-}
-
-/**
  * get_static_power() - calculate the static power consumed by the cpus
  * @cpufreq_cdev:	struct &exynos_cpufreq_cooling_device for this cpu cdev
  * @tz:		thermal zone device in which we're operating
@@ -370,26 +414,7 @@ static int get_static_power(struct exynos_cpufreq_cooling_device *cpufreq_cdev,
 
 	return 0;
 }
-
-/**
- * get_dynamic_power() - calculate the dynamic power
- * @cpufreq_cdev:	&exynos_cpufreq_cooling_device for this cdev
- * @freq:	current frequency
- *
- * Return: the dynamic power consumed by the cpus described by
- * @cpufreq_cdev.
- */
-static u32 get_dynamic_power(struct exynos_cpufreq_cooling_device *cpufreq_cdev,
-			     unsigned long freq)
-{
-	u32 raw_cpu_power;
-
-	raw_cpu_power = cpu_freq_to_power(cpufreq_cdev, freq);
-	return (raw_cpu_power * cpufreq_cdev->last_load) / 100;
-}
-
-
-
+#endif
 /* cpufreq cooling device callback functions are defined below */
 
 /**
@@ -424,10 +449,16 @@ static int cpufreq_get_max_state(struct thermal_cooling_device *cdev,
 static int cpufreq_get_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long *state)
 {
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 	struct exynos_cpufreq_cooling_device *cpufreq_cdev = cdev->devdata;
+#endif
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_acpm_tmu_cdev_get_cur_state(cdev->id, state);
+#else
 	*state = cpufreq_cdev->cpufreq_state;
-
+#endif
 	return 0;
 }
 
@@ -445,10 +476,14 @@ static int cpufreq_set_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long state)
 {
 	struct exynos_cpufreq_cooling_device *cpufreq_cdev = cdev->devdata;
-	int ret;
+	int ret = 0;
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+	//s32 pprev_temp, prev_temp, cur_temp;
+	s64 pprev_data, prev_data, cur_data, coef;
+#endif
 
 	/* Request state should be less than max_level */
-	if (WARN_ON(state > cpufreq_cdev->max_level))
+	if (state > cpufreq_cdev->max_level)
 		return -EINVAL;
 
 	/* Check if the old cooling action is same as new cooling action */
@@ -457,104 +492,38 @@ static int cpufreq_set_cur_state(struct thermal_cooling_device *cdev,
 
 	cpufreq_cdev->cpufreq_state = state;
 
-	dbg_snapshot_thermal(NULL, 1001, cpufreq_cdev->cdev->type,
-			cpufreq_cdev->freq_table[state].frequency);
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+	exynos_acpm_tmu_get_pi_params(cpufreq_cdev->tz->id, TMU_DATA_PPREV_DATA, &pprev_data);
+	exynos_acpm_tmu_get_pi_params(cpufreq_cdev->tz->id, TMU_DATA_PREV_DATA, &prev_data);
+	exynos_acpm_tmu_get_pi_params(cpufreq_cdev->tz->id, TMU_DATA_CUR_DATA, &cur_data);
+	exynos_acpm_tmu_get_pi_params(cpufreq_cdev->tz->id, TMU_DATA_CUR_COEF, &coef);
 
+	dbg_snapshot_thermal(cdev->type, state, cpufreq_cdev->freq_table[state].frequency / 1000, 0);
 	ret = freq_qos_update_request(&cpufreq_cdev->qos_req,
 			cpufreq_cdev->freq_table[state].frequency);
 
 	if (ret == 1)
 		ret = 0;
+	dbg_snapshot_thermal(cpufreq_cdev->cdev->type, pprev_data & 0xFFFFFFFF,
+			(u64)pprev_data >> 32, 1);
+	dbg_snapshot_thermal(cpufreq_cdev->cdev->type, prev_data & 0xFFFFFFFF,
+			(u64)prev_data >> 32, 2);
+	dbg_snapshot_thermal(cpufreq_cdev->cdev->type, cur_data & 0xFFFFFFFF,
+			(u64)cur_data >> 32, coef);
+#else
+	dbg_snapshot_thermal(NULL, state, cpufreq_cdev->cdev->type,
+			cpufreq_cdev->freq_table[state].frequency);
+	ret = freq_qos_update_request(&cpufreq_cdev->qos_req,
+			cpufreq_cdev->freq_table[state].frequency);
 
-	dbg_snapshot_thermal(NULL, 1003, cpufreq_cdev->cdev->type,
-			cpufreq_cdev->policy->max);
+	if (ret == 1)
+		ret = 0;
+#endif
 	return ret;
 }
 
-/**
- * cpufreq_get_requested_power() - get the current power
- * @cdev:	&thermal_cooling_device pointer
- * @tz:		a valid thermal zone device pointer
- * @power:	pointer in which to store the resulting power
- *
- * Calculate the current power consumption of the cpus in milliwatts
- * and store it in @power.  This function should actually calculate
- * the requested power, but it's hard to get the frequency that
- * cpufreq would have assigned if there were no thermal limits.
- * Instead, we calculate the current power on the assumption that the
- * immediate future will look like the immediate past.
- *
- * We use the current frequency and the average load since this
- * function was last called.  In reality, there could have been
- * multiple opps since this function was last called and that affects
- * the load calculation.  While it's not perfectly accurate, this
- * simplification is good enough and works.  REVISIT this, as more
- * complex code may be needed if experiments show that it's not
- * accurate enough.
- *
- * Return: 0 on success, -E* if getting the static power failed.
- */
-static int cpufreq_get_requested_power(struct thermal_cooling_device *cdev,
-				       u32 *power)
-{
-	unsigned long freq;
-	int i = 0, cpu, ret;
-	u32 static_power, dynamic_power, total_load = 0;
-	struct exynos_cpufreq_cooling_device *cpufreq_cdev = cdev->devdata;
-	struct cpufreq_policy *policy = cpufreq_cdev->policy;
-	u32 *load_cpu = NULL;
-	u32 ncpus;
-	struct thermal_zone_device *tz = cpufreq_cdev->tz;
-
-	freq = cpufreq_quick_get(policy->cpu);
-
-	if (freq == 0) {
-		*power = 0;
-		return 0;
-	}
-
-	if (trace_thermal_exynos_power_cpu_get_power_enabled()) {
-		ncpus = cpumask_weight(policy->related_cpus);
-
-		load_cpu = kcalloc(ncpus, sizeof(*load_cpu), GFP_KERNEL);
-	}
-
-	for_each_cpu(cpu, policy->related_cpus) {
-		u32 load;
-
-		if (cpu_online(cpu))
-			load = get_load(cpufreq_cdev, cpu, i);
-		else
-			load = 0;
-
-		total_load += load;
-		if (load_cpu)
-			load_cpu[i] = load;
-
-		i++;
-	}
-
-	cpufreq_cdev->last_load = total_load;
-
-	dynamic_power = get_dynamic_power(cpufreq_cdev, freq);
-	ret = get_static_power(cpufreq_cdev, tz, freq, &static_power);
-	if (ret) {
-		kfree(load_cpu);
-		return ret;
-	}
-
-	if (load_cpu) {
-		trace_thermal_exynos_power_cpu_get_power(tz->id, policy->cpu, freq,
-							 load_cpu, i, dynamic_power,
-							 static_power);
-
-		kfree(load_cpu);
-	}
-
-	*power = static_power + dynamic_power;
-	return 0;
-}
-
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 /**
  * cpufreq_state2power() - convert a cpu cdev state to power consumed
  * @cdev:	&thermal_cooling_device pointer
@@ -580,7 +549,7 @@ static int cpufreq_state2power(struct thermal_cooling_device *cdev,
 	struct thermal_zone_device *tz = cpufreq_cdev->tz;
 
 	/* Request state should be less than max_level */
-	if (WARN_ON(state > cpufreq_cdev->max_level))
+	if (state > cpufreq_cdev->max_level)
 		return -EINVAL;
 
 	num_cpus = cpumask_weight(cpufreq_cdev->policy->related_cpus);
@@ -657,7 +626,7 @@ static int cpufreq_power2state(struct thermal_cooling_device *cdev,
 				      power);
 	return 0;
 }
-
+#endif
 /* Bind cpufreq callbacks to thermal cooling device ops */
 
 static struct thermal_cooling_device_ops cpufreq_cooling_ops = {
@@ -666,27 +635,16 @@ static struct thermal_cooling_device_ops cpufreq_cooling_ops = {
 	.set_cur_state = cpufreq_set_cur_state,
 };
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+#else
 static struct thermal_cooling_device_ops cpufreq_power_cooling_ops = {
 	.get_max_state		= cpufreq_get_max_state,
 	.get_cur_state		= cpufreq_get_cur_state,
 	.set_cur_state		= cpufreq_set_cur_state,
-	.get_requested_power	= cpufreq_get_requested_power,
 	.state2power		= cpufreq_state2power,
 	.power2state		= cpufreq_power2state,
 };
-
-int cpu_cooling_notifier_register(struct notifier_block *n)
-{
-	return blocking_notifier_chain_register(&cpu_notifier, n);
-}
-EXPORT_SYMBOL_GPL(cpu_cooling_notifier_register);
-
-int cpu_cooling_notifier_unregister(struct notifier_block *n)
-{
-	return blocking_notifier_chain_unregister(&cpu_notifier, n);
-}
-EXPORT_SYMBOL_GPL(cpu_cooling_notifier_unregister);
-
+#endif
 static unsigned int find_next_max(struct cpufreq_frequency_table *table,
 				  unsigned int prev_max)
 {
@@ -864,9 +822,16 @@ __cpufreq_cooling_register(struct device_node *np,
 			goto remove_ida;
 		}
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+		cooling_ops = &cpufreq_cooling_ops;
+		cpufreq_cdev->is_power_actor = true;
+#else
 		cooling_ops = &cpufreq_power_cooling_ops;
+		cpufreq_cdev->is_power_actor = true;
+#endif
 	} else {
 		cooling_ops = &cpufreq_cooling_ops;
+		cpufreq_cdev->is_power_actor = false;
 	}
 
 	ret = freq_qos_tracer_add_request(&policy->constraints,
@@ -890,6 +855,10 @@ __cpufreq_cooling_register(struct device_node *np,
 
 	cpufreq_cdev->clipped_freq = cpufreq_cdev->freq_table[0].frequency;
 	cpufreq_cdev->cdev = cdev;
+
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+	exynos_cpufreq_cdev_register(cpufreq_cdev);
+#endif
 
 	mutex_lock(&cooling_list_lock);
 	list_add(&cpufreq_cdev->node, &cpufreq_cdev_list);

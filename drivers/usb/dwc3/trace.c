@@ -12,3 +12,9 @@
 
 EXPORT_TRACEPOINT_SYMBOL_GPL(dwc3_readl);
 EXPORT_TRACEPOINT_SYMBOL_GPL(dwc3_writel);
+
+/*
+ * The Exynos glue is a separate module and traces endpoint queueing, so this
+ * tracepoint has to be exported for it the way any cross-module tracepoint is.
+ */
+EXPORT_TRACEPOINT_SYMBOL_GPL(dwc3_ep_queue);

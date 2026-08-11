@@ -28,7 +28,11 @@
 #include <linux/file.h>
 #include <linux/debugfs.h>
 #include <linux/sched/clock.h>
+#if IS_ENABLED(CONFIG_EXYNOS_ESCAV2)
+#include <soc/samsung/esca.h>
+#else
 #include <soc/samsung/acpm_ipc_ctrl.h>
+#endif
 #include "exynos_acpm_tmu.h"
 
 static unsigned int acpm_tmu_ch_num, acpm_tmu_size;
@@ -79,7 +83,7 @@ static void exynos_acpm_tmu_ipc_send_data(union tmu_ipc_message *message)
 	config.indirection = false;
 
 	before = sched_clock();
-	ret = acpm_ipc_send_data(acpm_tmu_ch_num, &config);
+	ret = esca_ipc_send_data(acpm_tmu_ch_num, &config);
 	after = sched_clock();
 	latency = after - before;
 
@@ -349,6 +353,464 @@ void exynos_acpm_tmu_set_emul_temp(int tz, unsigned char temp)
 	}
 }
 
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
+void exynos_acpm_tmu_set_tmu_data(int tz, unsigned char member,
+						  unsigned char index, int data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_TMU_DATA;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+	message.sdata.rsvd2 = index;
+	message.sdata.data = data;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_set_cpufreq_cdev(int tz, unsigned char member,
+		unsigned char index, int data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_CPUFREQ_CDEV;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+	message.sdata.rsvd2 = index;
+	message.sdata.data = data;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_instance_update(int cdev_id, int id,
+		unsigned char member, int data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_INSTANCE_UPDATE;
+	message.sdata.tzid = cdev_id;
+	message.sdata.rsvd = id;
+	message.sdata.rsvd2 = member;
+	message.sdata.data = data;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_init_pi_work(int tz)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_INIT_PI_WORK;
+	message.sdata.tzid = tz;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_start_pi_polling(int tz)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_START_PI_POLLING;
+	message.sdata.tzid = tz;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_report_trigger(int tz, int intr_num)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_REPORT_TRIGGER;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = intr_num;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+int exynos_acpm_tmu_cdev_get_cur_state(int cdev_id, unsigned long *state)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_CDEV_GET_CUR_STATE;
+	message.sdata.rsvd = cdev_id;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+
+	*state = message.sdata.data;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(exynos_acpm_tmu_cdev_get_cur_state);
+
+void exynos_acpm_tmu_set_device_cdev(int tz, unsigned char member,
+		unsigned char index, int data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_DEVICE_CDEV;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+	message.sdata.rsvd2 = index;
+	message.sdata.data = data;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_get_pi_params(int tz, unsigned char member, s64 *data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_GET_PI_PARAMS;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+	*data = (s64) message.sdata.data2 << 32;
+	*data |= message.sdata.data;
+}
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+EXPORT_SYMBOL_GPL(exynos_acpm_tmu_get_pi_params);
+#endif
+
+void exynos_acpm_tmu_set_gpufreq_cdev(int tz, unsigned char member,
+		unsigned char index, int data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_GPUFREQ_CDEV;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+	message.sdata.rsvd2 = index;
+	message.sdata.data = data;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+EXPORT_SYMBOL_GPL(exynos_acpm_tmu_set_gpufreq_cdev);
+
+void exynos_acpm_tmu_set_isp_cdev(int tz, unsigned char member,
+		unsigned char index, int data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_ISP_CDEV;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+	message.sdata.rsvd2 = index;
+	message.sdata.data = data;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_get_tmu_data(int tz, unsigned char member, int *data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_GET_TMU_DATA;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+
+	*data = message.sdata.data;
+}
+#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
+EXPORT_SYMBOL_GPL(exynos_acpm_tmu_get_tmu_data);
+#endif
+
+void exynos_acpm_tmu_clear_cdev_update(int tz)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_CLEAR_CDEV_UPDATE;
+	message.sdata.tzid = tz;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_get_pi_trace_mode(unsigned long long *mode)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_GET_PI_TRACE_MODE;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+	*mode = (unsigned long long)message.sdata.rsvd;
+}
+
+void exynos_acpm_tmu_set_pi_trace_mode(unsigned long long mode)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_PI_TRACE_MODE;
+	message.sdata.rsvd = (u8)mode;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+#if IS_ENABLED(CONFIG_EXYNOS_ADAPTIVE_DTM)
+void exynos_acpm_tmu_set_boost_param(int tz, unsigned char member, s64 data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_BOOST_PARAM;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+	message.sdata.data = (int)data;
+	message.sdata.data2 = (int)(data >> 32);
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_set_boost_mode(int tz, int new_mode, int from_)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_BOOST_PARAM;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = new_mode;
+	message.sdata.rsvd2 = from_;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_get_boost_param(int tz, unsigned char member, s64 *data)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_GET_BOOST_PARAM;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = member;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+	*data = (s64) message.sdata.data2 << 32;
+	*data |= message.sdata.data;
+}
+#endif
+
+void exynos_acpm_tmu_stop_pi_polling(int tz)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_STOP_PI_POLLING;
+	message.sdata.tzid = tz;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+int exynos_acpm_tmu_cdev_get_cur_freq(int cdev_id, unsigned long *freq)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_GET_CUR_FREQ;
+	message.sdata.rsvd = cdev_id;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+
+	if (!message.resp.ret)
+		*freq = message.sdata.data;
+	else
+		*freq = 0;
+
+	return 0;
+}
+
+void exynos_acpm_tmu_set_tmu_mode(int tz, unsigned int mode)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_SET_TMU_MODE;
+	message.sdata.tzid = tz;
+	message.sdata.rsvd = mode;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+}
+
+void exynos_acpm_tmu_get_tmu_mode(int tz, unsigned int *mode)
+{
+	union tmu_ipc_message message;
+
+	memset(&message, 0, sizeof(message));
+	message.sdata.type = TMU_IPC_GET_TMU_MODE;
+	message.sdata.tzid = tz;
+
+	exynos_acpm_tmu_ipc_send_data(&message);
+	if (acpm_tmu_log) {
+		pr_info("[acpm_tmu] data 0:0x%08x 1:0x%08x 2:0x%08x 3:0x%08x\n",
+				message.data[0],
+				message.data[1],
+				message.data[2],
+				message.data[3]);
+	}
+
+	*mode = message.sdata.rsvd;
+}
+#else
 void exynos_acpm_tmu_change_threshold(int tz, unsigned char temp, unsigned char point)
 {
 	union tmu_ipc_message message;
@@ -368,8 +830,8 @@ void exynos_acpm_tmu_change_threshold(int tz, unsigned char temp, unsigned char 
 				message.data[3]);
 	}
 }
-
-int exynos_acpm_tmu_init(void)
+#endif
+int exynos_acpm_tmu_init(ipc_callback handler)
 {
 	struct device_node *np;
 
@@ -377,5 +839,10 @@ int exynos_acpm_tmu_init(void)
 	if (!np)
 		return -ENODEV;
 
-	return acpm_ipc_request_channel(np, NULL, &acpm_tmu_ch_num, &acpm_tmu_size);
+#if IS_ENABLED(CONFIG_EXYNOS_ESCA) || IS_ENABLED(CONFIG_EXYNOS_ESCAV2)
+	return esca_ipc_request_channel(np, handler, &acpm_tmu_ch_num, &acpm_tmu_size);
+#else
+	return acpm_ipc_request_channel(np, handler, &acpm_tmu_ch_num, &acpm_tmu_size);
+#endif
+
 }
