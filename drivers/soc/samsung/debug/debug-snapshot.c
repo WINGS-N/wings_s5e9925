@@ -102,7 +102,7 @@ int dbg_snapshot_add_bl_item_info(const char *name, unsigned long paddr,
 	unsigned int i;
 
 	if (!paddr || !size) {
-		dev_err(dss_desc.dev, "Invalid address(%s) or size(%s)\n",
+		dev_err(dss_desc.dev, "Invalid address(0x%lx) or size(0x%lx)\n",
 				paddr, size);
 		return -EINVAL;
 	}
@@ -648,7 +648,7 @@ static void dbg_snapshot_kevents_setup(void)
 		return;
 	}
 
-	pr_info("dbg_snapshot_log struct size: %dKB\n", size / SZ_1K);
+	pr_info("dbg_snapshot_log struct size: %zuKB\n", size / SZ_1K);
 }
 
 static void dbg_snapshot_boot_cnt(void)
@@ -692,8 +692,8 @@ static struct reserved_mem *_dbg_snapshot_rmem_available(struct device *dev,
 		return NULL;
 	}
 	if (!rmem->base || !rmem->size) {
-		dev_err(dev, "%s item wrong base(0x%x) or size(0x%x)\n",
-				rmem->name, rmem->base, rmem->size);
+		dev_err(dev, "%s item wrong base(%pa) or size(%pa)\n",
+				rmem->name, &rmem->base, &rmem->size);
 		return NULL;
 	}
 
@@ -760,8 +760,8 @@ static int dbg_snapshot_rmem_setup(struct device *dev)
 
 		vaddr = _dbg_snapshot_rmem_set_vmap(rmem);
 		if (!vaddr) {
-			dev_err(dev, "%s: paddr:%x page_size:%x failed to vmap\n",
-					rmem->name, rmem->base, page_size);
+			dev_err(dev, "%s: paddr:%pa size:%pa failed to vmap\n",
+					rmem->name, &rmem->base, &rmem->size);
 			continue;
 		}
 
@@ -1018,7 +1018,7 @@ static ssize_t dss_logging_item_show(struct device *dev,
 			dss_bl->item_count);
 	for (i = 0; i < dss_bl->item_count; i++) {
 		n += scnprintf(buf + n, PAGE_SIZE - n,
-				"%s paddr: 0x%X / size: 0x%X\n",
+				"%s paddr: 0x%lX / size: 0x%lX\n",
 				dss_bl->item[i].name,
 				dss_bl->item[i].paddr,
 				dss_bl->item[i].size);
