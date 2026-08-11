@@ -233,43 +233,18 @@ static void dbg_snapshot_backtrace_stop(void)
 					DSS_OFFSET_BACKTRACE_MAGIC);
 }
 
-struct dss_backtrace_ctx {
-	struct pt_regs *regs;
-	void *data;
-	unsigned long pc;
-	unsigned long lr;
-	unsigned int nr;
-};
-
-static bool dbg_snapshot_backtrace_entry(void *cookie, unsigned long addr)
-{
-	struct dss_backtrace_ctx *ctx = cookie;
-
-	switch (ctx->nr++) {
-	case 0:
-		/* deepest frame: what the old code called pc */
-		ctx->pc = addr;
-		break;
-	case 1:
-		/* its caller: what the old code called lr */
-		ctx->lr = addr;
-		dbg_snapshot_backtrace_start(ctx->pc, ctx->lr,
-					     ctx->regs, ctx->data);
-		dbg_snapshot_backtrace_log(ctx->pc);
-		dbg_snapshot_backtrace_log(ctx->lr);
-		break;
-	default:
-		dbg_snapshot_backtrace_log(addr);
-		break;
-	}
-
-	return true;
-}
+/*
+ * arch_stack_walk() is not exported to modules; stack_trace_save_regs() and
+ * stack_trace_save_tsk() are, and between them they cover both callers: a
+ * trace of the faulting context and a trace of another, sleeping task.
+ */
+#define DSS_BACKTRACE_MAX_ENTRIES	48
 
 void dbg_snapshot_dump_backtrace(struct pt_regs *regs,
 				struct task_struct *tsk, void *data)
 {
-	struct dss_backtrace_ctx ctx = { .regs = regs, .data = data };
+	unsigned long entries[DSS_BACKTRACE_MAX_ENTRIES];
+	unsigned int nr, i;
 
 	if (!regs || user_mode(regs))
 		return;
@@ -280,19 +255,19 @@ void dbg_snapshot_dump_backtrace(struct pt_regs *regs,
 	if (!try_get_task_stack(tsk))
 		return;
 
-	arch_stack_walk(dbg_snapshot_backtrace_entry, &ctx, tsk, regs);
+	if (tsk == current)
+		nr = stack_trace_save_regs(regs, entries,
+					   ARRAY_SIZE(entries), 0);
+	else
+		nr = stack_trace_save_tsk(tsk, entries,
+					  ARRAY_SIZE(entries), 0);
 
-	/*
-	 * With fewer than two frames the callback never reached the case that
-	 * opens the record, so open it here rather than leave the log without
-	 * a header.
-	 */
-	if (ctx.nr == 1) {
-		dbg_snapshot_backtrace_start(ctx.pc, 0, regs, data);
-		dbg_snapshot_backtrace_log(ctx.pc);
-	} else if (ctx.nr == 0) {
-		dbg_snapshot_backtrace_start(regs->pc, 0, regs, data);
-	}
+	/* The header carries the two deepest frames, as pc and lr used to */
+	dbg_snapshot_backtrace_start(nr > 0 ? entries[0] : regs->pc,
+				     nr > 1 ? entries[1] : 0, regs, data);
+
+	for (i = 0; i < nr; i++)
+		dbg_snapshot_backtrace_log(entries[i]);
 
 	dbg_snapshot_backtrace_stop();
 	/*
