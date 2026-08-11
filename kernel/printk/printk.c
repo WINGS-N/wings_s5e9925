@@ -476,6 +476,19 @@ u32 log_buf_len_get(void)
 	return log_buf_len;
 }
 
+#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+static char hook_text[LOG_LINE_MAX + PREFIX_MAX];
+static void (*func_hook_auto_comm)(int type, const char *buf, size_t size);
+
+static size_t record_print_text(struct printk_record *r, bool syslog,
+				bool time);
+
+void register_set_auto_comm_buf(void (*func)(int type, const char *buf, size_t size))
+{
+	func_hook_auto_comm = func;
+}
+#endif
+
 /*
  * Define how much of the log buffer we could take at maximum. The value
  * must be greater than two. Note that only half of the buffer is available
@@ -2104,6 +2117,12 @@ u16 printk_parse_prefix(const char *text, int *level,
 			if (level && *level == LOGLEVEL_DEFAULT)
 				*level = kern_level - '0';
 			break;
+#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+		case 'B' ... 'J':	/* KERN_AUTO1 .. KERN_AUTO9 */
+			if (level && *level == LOGLEVEL_DEFAULT)
+				*level = LOGLEVEL_PR_AUTO_BASE + (kern_level - 'A');
+			break;
+#endif
 		case 'c':	/* KERN_CONT */
 			if (flags)
 				*flags |= LOG_CONT;
@@ -2167,6 +2186,11 @@ int vprintk_store(int facility, int level,
 	u16 text_len;
 	int ret = 0;
 	u64 ts_nsec;
+#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+	bool is_auto_comm = false;
+	int type_auto_comm = 0;
+	u64 seq_auto_comm = 0;
+#endif
 
 	if (!printk_enter_irqsave(recursion_ptr, irqflags))
 		return 0;
@@ -2200,6 +2224,15 @@ int vprintk_store(int facility, int level,
 
 	if (level == LOGLEVEL_DEFAULT)
 		level = default_message_loglevel;
+
+#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+	/* KERN_AUTO levels are 91..99; store them as level 0 */
+	if (level / 10 == 9) {
+		is_auto_comm = true;
+		type_auto_comm = level - LOGLEVEL_PR_AUTO_BASE;
+		level = 0;
+	}
+#endif
 
 	if (dev_info)
 		flags |= LOG_NEWLINE;
@@ -2252,11 +2285,31 @@ int vprintk_store(int facility, int level,
 	if (dev_info)
 		memcpy(&r.info->dev_info, dev_info, sizeof(r.info->dev_info));
 
+#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+	/* r.info does not survive the commit below */
+	seq_auto_comm = r.info->seq;
+#endif
+
 	/* A message without a trailing newline can be continued. */
 	if (!(flags & LOG_NEWLINE))
 		prb_commit(&e);
 	else
 		prb_final_commit(&e);
+
+#ifdef CONFIG_SEC_DEBUG_AUTO_COMMENT
+	if (is_auto_comm && func_hook_auto_comm) {
+		struct printk_info hook_info;
+		struct printk_record hook_r;
+		size_t len;
+
+		prb_rec_init_rd(&hook_r, &hook_info, hook_text, sizeof(hook_text));
+		if (prb_read_valid(prb, seq_auto_comm, &hook_r)) {
+			len = record_print_text(&hook_r, false, true);
+
+			func_hook_auto_comm(type_auto_comm, hook_text, len);
+		}
+	}
+#endif
 
 	ret = text_len + trunc_msg_len;
 out:
