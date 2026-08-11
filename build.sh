@@ -209,11 +209,11 @@ BUILD_MODULES() {
     $MAKE_CMD INSTALL_MOD_PATH="$MODULES_DIR" INSTALL_MOD_STRIP=1 modules_install || return 1
 
     # Now we run depmod to update the dep/softdep files
-    # For this we need the kernel version
-    KERNEL_DIR_PATH=$(find "out/$MODULES_DIR/lib/modules" -maxdepth 1 -type d -name "5.10*")
-    KERNEL_VERSION=$(basename "$KERNEL_DIR_PATH")
+    # For this we need the kernel version, which the build records for us
+    KERNEL_VERSION=$(cat "out/include/config/kernel.release" 2>/dev/null)
+    KERNEL_DIR_PATH="out/$MODULES_DIR/lib/modules/$KERNEL_VERSION"
 
-    if [[ -z "$KERNEL_DIR_PATH" ]] || [[ -z "$KERNEL_VERSION" ]]; then
+    if [[ -z "$KERNEL_VERSION" ]] || [[ ! -d "$KERNEL_DIR_PATH" ]]; then
         return 1
     fi
 
