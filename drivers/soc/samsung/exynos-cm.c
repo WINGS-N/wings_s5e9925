@@ -10,6 +10,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/printk.h>
 #include <linux/module.h>
 #include <linux/device.h>
@@ -170,7 +171,7 @@ void exynos_cm_set_sss_debug_mem(void)
 		return;
 
 	if (!DBG_ADDR || !info) {
-		pr_info("%s: DBG_ADDR %lx, info %lx\n", __func__, DBG_ADDR, info);
+		pr_info("%s: DBG_ADDR %p, info %p\n", __func__, DBG_ADDR, info);
 		return;
 	}
 
@@ -347,7 +348,7 @@ static void exynos_cm_print_debug_core_state(uint32_t core_num,
 			core_num, name, state);
 		break;
 	default:
-		pr_info("    > Core %d (%s) FSM State is Invalid");
+		pr_info("    > Core %d (%s) FSM State is Invalid", core_num, name);
 		break;
 	}
 }

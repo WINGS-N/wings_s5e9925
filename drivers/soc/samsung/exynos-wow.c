@@ -433,7 +433,7 @@ static int exynos_wow_parse_dt(struct platform_device *pdev)
 			of_address_to_resource(np, reg_index[index], &res);
 
 			ip_data->wow_base[index] = devm_ioremap(&pdev->dev, res.start, resource_size(&res));
-			dev_info(&pdev->dev, "paddr (0x%llx) vaddr (0x%llx)\n", res.start, ip_data->wow_base[index]);
+			dev_info(&pdev->dev, "paddr (%pa) vaddr (%p)\n", &res.start, ip_data->wow_base[index]);
 		}
 	}
 

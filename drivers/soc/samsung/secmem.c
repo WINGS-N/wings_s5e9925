@@ -23,7 +23,6 @@
 #include <linux/dma-direct.h>
 #include <linux/export.h>
 #include <linux/pm_qos.h>
-#include <linux/ion.h>
 #include <linux/dma-buf.h>
 #include <linux/of_reserved_mem.h>
 #include <soc/samsung/exynos-smc.h>

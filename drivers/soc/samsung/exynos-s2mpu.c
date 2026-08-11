@@ -773,7 +773,7 @@ static void __init get_s2mpu_pd_bitmap(void)
 	bitmap = exynos_hvc(HVC_FID_GET_S2MPU_PD_BITMAP,
 				0, 0, 0, 0);
 	if (bitmap == HVC_UNK) {
-		pr_err("%s: Fail to get S2MPU PD bitmap\n");
+		pr_err("%s: Fail to get S2MPU PD bitmap\n", __func__);
 		return;
 	}
 

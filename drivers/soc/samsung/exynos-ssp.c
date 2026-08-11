@@ -295,7 +295,7 @@ static bool exynos_ssp_check_power_status(struct device *dev)
 		return true;
 
 	ssp_err(dev, "%s: power hasn't been enabled: 0x%x\n", __func__, reg);
-	ssp_err(dev, "%s: pmu address: 0x%x\n", __func__, pmu_va_base + PMU_SSP_STATUS_VA_OFFSET);
+	ssp_err(dev, "%s: pmu address: %p\n", __func__, pmu_va_base + PMU_SSP_STATUS_VA_OFFSET);
 
 	return false;
 }
@@ -853,7 +853,7 @@ static int exynos_ssp_probe(struct platform_device *pdev)
 
 	if (sspdev->gpio_se_sel < 0 || sspdev->gpio_snvm_reset < 0) {
 		/* If GPIO cannot be controlled, default is K250AF. */
-		ssp_info(sspdev->dev, "Default SE is K250AF.", __func__);
+		ssp_info(sspdev->dev, "Default SE is K250AF.");
 		sspdev->is_k250 = 1;
 	} else {
 		/* request GPIO */

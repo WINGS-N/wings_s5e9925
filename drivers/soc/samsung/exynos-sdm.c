@@ -9,6 +9,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <soc/samsung/exynos-smc.h>
 #include <soc/samsung/debug-snapshot.h>
 #include <linux/module.h>
