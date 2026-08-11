@@ -970,7 +970,8 @@ static void exynos_pi_thermal(struct exynos_tmu_data *data)
 		return;
 
 	if (data->tzd) {
-		if (!thermal_zone_device_is_enabled(data->tzd)) {
+		/* thermal_zone_device_is_enabled() is not exported to modules */
+		if (data->tzd->mode != THERMAL_DEVICE_ENABLED) {
 			params->switched_on = false;
 			mutex_lock(&data->lock);
 			goto polling;
