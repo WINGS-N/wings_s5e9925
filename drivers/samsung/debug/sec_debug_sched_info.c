@@ -14,6 +14,13 @@
 #include <soc/samsung/debug-snapshot.h>
 #include <soc/samsung/debug-snapshot-log.h>
 
+/*
+ * kernel/sched/sched.h is not self-contained: it uses helpers such as
+ * account_group_exec_runtime() that live in <linux/sched/cputime.h> and
+ * expects the including translation unit to have pulled them in, the way
+ * kernel/sched/build_utility.c does.
+ */
+#include <linux/sched/cputime.h>
 #include "../../../kernel/sched/sched.h"
 #include "../../soc/samsung/debug/debug-snapshot-local.h"
 #include "sec_debug_internal.h"
