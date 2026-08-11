@@ -395,9 +395,30 @@ static void thermal_freq_qos_init(struct exynos_tmu_data *data)
 
 #define MCINFO_LOG_THRESHOLD	(4)
 
-static int exynos_get_temp(void *p, int *temp)
+/*
+ * dev_pm_opp_find_freq_ceil_by_volt() existed in 5.10 and is gone in 6.1 with
+ * nothing to replace it. It returned the lowest-frequency OPP whose voltage is
+ * at least u_volt; the same walk is done here over the exported OPP search.
+ */
+static struct dev_pm_opp *tmu_opp_find_freq_ceil_by_volt(struct device *dev,
+							 unsigned long u_volt)
 {
-	struct exynos_tmu_data *data = p;
+	struct dev_pm_opp *opp;
+	unsigned long freq = 0;
+
+	while (!IS_ERR(opp = dev_pm_opp_find_freq_ceil(dev, &freq))) {
+		if (dev_pm_opp_get_voltage(opp) >= u_volt)
+			return opp;
+		dev_pm_opp_put(opp);
+		freq++;
+	}
+
+	return ERR_PTR(-ERANGE);
+}
+
+static int exynos_get_temp(struct thermal_zone_device *tz, int *temp)
+{
+	struct exynos_tmu_data *data = tz->devdata;
 #if IS_ENABLED(CONFIG_EXYNOS_MCINFO)
 	unsigned int mcinfo_count;
 	unsigned int mcinfo_result[4] = {0, 0, 0, 0};
@@ -550,22 +571,22 @@ void sec_bootstat_get_thermal(int *temp)
 
 	list_for_each_entry(data, &dtm_dev_list, node) {
 		if (!strncasecmp(data->tmu_name, "BIG", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[0]);
+			exynos_get_temp(data->tzd, &temp[0]);
 			temp[0] /= 1000;
 		} else if (!strncasecmp(data->tmu_name, "MID", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[1]);
+			exynos_get_temp(data->tzd, &temp[1]);
 			temp[1] /= 1000;
 		} else if (!strncasecmp(data->tmu_name, "LITTLE", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[2]);
+			exynos_get_temp(data->tzd, &temp[2]);
 			temp[2] /= 1000;
 		} else if (!strncasecmp(data->tmu_name, "G3D", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[3]);
+			exynos_get_temp(data->tzd, &temp[3]);
 			temp[3] /= 1000;
 		} else if (!strncasecmp(data->tmu_name, "ISP", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[4]);
+			exynos_get_temp(data->tzd, &temp[4]);
 			temp[4] /= 1000;
 		} else if (!strncasecmp(data->tmu_name, "NPU", THERMAL_NAME_LENGTH)) {
-			exynos_get_temp(data, &temp[5]);
+			exynos_get_temp(data->tzd, &temp[5]);
 			temp[5] /= 1000;
 		} else
 			continue;
@@ -574,10 +595,10 @@ void sec_bootstat_get_thermal(int *temp)
 EXPORT_SYMBOL(sec_bootstat_get_thermal);
 #endif
 
-static int exynos_get_trend(void *p, int trip, enum thermal_trend *trend)
+static int exynos_get_trend(struct thermal_zone_device *tz, int trip,
+			    enum thermal_trend *trend)
 {
-	struct exynos_tmu_data *data = p;
-	struct thermal_zone_device *tz = data->tzd;
+	struct exynos_tmu_data *data = tz->devdata;
 	int trip_temp, ret = 0;
 
 	if (tz == NULL)
@@ -591,18 +612,18 @@ static int exynos_get_trend(void *p, int trip, enum thermal_trend *trend)
 		*trend = THERMAL_TREND_STABLE;
 	} else {
 		if (tz->temperature >= trip_temp)
-			*trend = THERMAL_TREND_RAISE_FULL;
+			*trend = THERMAL_TREND_RAISING;
 		else
-			*trend = THERMAL_TREND_DROP_FULL;
+			*trend = THERMAL_TREND_DROPPING;
 	}
 
 	return 0;
 }
 
 #if defined(CONFIG_THERMAL_EMULATION)
-static int exynos_tmu_set_emulation(void *drv_data, int temp)
+static int exynos_tmu_set_emulation(struct thermal_zone_device *tz, int temp)
 {
-	struct exynos_tmu_data *data = drv_data;
+	struct exynos_tmu_data *data = tz->devdata;
 	int ret = -EINVAL;
 	unsigned char emul_temp;
 
@@ -618,7 +639,7 @@ out:
 	return ret;
 }
 #else
-static int exynos_tmu_set_emulation(void *drv_data, int temp)
+static int exynos_tmu_set_emulation(struct thermal_zone_device *tz, int temp)
 	{ return -EINVAL; }
 #endif /* CONFIG_THERMAL_EMULATION */
 
@@ -639,7 +660,7 @@ static void reset_pi_trips(struct exynos_tmu_data *data)
 	last_active = INVALID_TRIP;
 	last_passive = INVALID_TRIP;
 
-	for (i = 0; i < tz->trips; i++) {
+	for (i = 0; i < tz->num_trips; i++) {
 		enum thermal_trip_type type;
 		int ret;
 
@@ -822,7 +843,7 @@ static int exynos_pi_controller(struct exynos_tmu_data *data, int control_temp)
 
 		freq = ((struct exynos_cpufreq_cooling_device *)(cdev->devdata))->freq_table[state].frequency * 1000;
 		opp = dev_pm_opp_find_freq_ceil(get_cpu_device(cpu), &freq);
-		sub_opp = dev_pm_opp_find_freq_ceil_by_volt(get_cpu_device(sub_cpu), dev_pm_opp_get_voltage(opp));
+		sub_opp = tmu_opp_find_freq_ceil_by_volt(get_cpu_device(sub_cpu), dev_pm_opp_get_voltage(opp));
 
 		if (!IS_ERR(sub_opp) && dev_pm_opp_get_freq(sub_opp) < freq)
 			sub_opp = dev_pm_opp_find_freq_floor(get_cpu_device(sub_cpu), &freq);
@@ -1192,6 +1213,8 @@ static int exynos_tmu_irq_work_init(struct platform_device *pdev)
 	return ret;
 }
 
+/* gpu_cooling.h provides a stub unless one of these is set */
+#if defined(CONFIG_MALI_DVFS) || defined(CONFIG_DRM_SGPU_EXYNOS)
 int exynos_tmu_extern_get_temp(int tzid)
 {
 	int temp = 0, stat = 0;
@@ -1204,6 +1227,7 @@ int exynos_tmu_extern_get_temp(int tzid)
 	return temp;
 }
 EXPORT_SYMBOL_GPL(exynos_tmu_extern_get_temp);
+#endif
 
 static int exynos_map_dt_data(struct platform_device *pdev)
 {
@@ -1373,7 +1397,7 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 						(u32 *)&data->boost_param.boost_mode_duration) < 0)
 				data->boost_param.use_boost = false;
 			else {
-				dev_info(&pdev->dev, "boost_mode_duration %d\n", data->boost_param.boost_mode_duration);
+				dev_info(&pdev->dev, "boost_mode_duration %lld\n", data->boost_param.boost_mode_duration);
 				data->boost_param.boost_mode_duration *= NSEC_PER_SEC;
 			}
 
@@ -1381,7 +1405,7 @@ static int exynos_map_dt_data(struct platform_device *pdev)
 						(u32 *)&data->boost_param.throttle_mode_duration) < 0)
 				data->boost_param.use_boost = false;
 			else {
-				dev_info(&pdev->dev, "throttle_mode_duration %d\n", data->boost_param.throttle_mode_duration);
+				dev_info(&pdev->dev, "throttle_mode_duration %lld\n", data->boost_param.throttle_mode_duration);
 				data->boost_param.throttle_mode_duration *= NSEC_PER_SEC;
 			}
 
@@ -1494,13 +1518,13 @@ static void exynos_throttle_cpu_hotplug(struct kthread_work *work)
 	mutex_unlock(&data->lock);
 }
 
-static const struct thermal_zone_of_device_ops exynos_hotplug_sensor_ops = {
+static const struct thermal_zone_device_ops exynos_hotplug_sensor_ops = {
 	.get_temp = exynos_get_temp,
 	.set_emul_temp = exynos_tmu_set_emulation,
 	.get_trend = exynos_get_trend,
 };
 
-static const struct thermal_zone_of_device_ops exynos_sensor_ops = {
+static const struct thermal_zone_device_ops exynos_sensor_ops = {
 	.get_temp = exynos_get_temp,
 	.set_emul_temp = exynos_tmu_set_emulation,
 	.get_trend = exynos_get_trend,
@@ -1736,7 +1760,7 @@ boost_mode_duration_show(struct device *dev, struct device_attribute *devattr,
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
-	return sprintf(buf, "%u\n", data->boost_param.boost_mode_duration / NSEC_PER_SEC);
+	return sprintf(buf, "%lld\n", data->boost_param.boost_mode_duration / NSEC_PER_SEC);
 }
 
 static ssize_t
@@ -1762,7 +1786,7 @@ throttle_mode_duration_show(struct device *dev, struct device_attribute *devattr
 	struct platform_device *pdev = to_platform_device(dev);
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
 
-	return sprintf(buf, "%u\n", data->boost_param.throttle_mode_duration / NSEC_PER_SEC);
+	return sprintf(buf, "%lld\n", data->boost_param.throttle_mode_duration / NSEC_PER_SEC);
 }
 
 static ssize_t
@@ -2321,7 +2345,7 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 	}
 #endif
 
-	data->tzd = thermal_zone_of_sensor_register(&pdev->dev, 0, data,
+	data->tzd = devm_thermal_of_zone_register(&pdev->dev, 0, data,
 						    data->hotplug_enable ?
 						    &exynos_hotplug_sensor_ops :
 						    &exynos_sensor_ops);
@@ -2386,10 +2410,13 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 		}
 
 		kobj = kobject_create_and_add("exynos-thermal", kernel_kobj);
-		sysfs_create_bin_file(kobj, &thermal_log_bin_attr);
-		sysfs_create_file(kobj, &thermal_status_attr.attr);
+		if (sysfs_create_bin_file(kobj, &thermal_log_bin_attr))
+			pr_warn("%s: sysfs entry failed\n", __func__);
+		if (sysfs_create_file(kobj, &thermal_status_attr.attr))
+			pr_warn("%s: sysfs entry failed\n", __func__);
 #ifdef CONFIG_SEC_PM
-		sysfs_create_file(kobj, &time_in_state_json_attr.attr);
+		if (sysfs_create_file(kobj, &time_in_state_json_attr.attr))
+			pr_warn("%s: sysfs entry failed\n", __func__);
 #endif
 	}
 
@@ -2428,7 +2455,7 @@ static int exynos_tmu_probe(struct platform_device *pdev)
 	return 0;
 
 err_thermal:
-	thermal_zone_of_sensor_unregister(&pdev->dev, data->tzd);
+	/* zone is devm-registered; no explicit unregister */
 err_sensor:
 	return ret;
 }
@@ -2436,10 +2463,9 @@ err_sensor:
 static int exynos_tmu_remove(struct platform_device *pdev)
 {
 	struct exynos_tmu_data *data = platform_get_drvdata(pdev);
-	struct thermal_zone_device *tzd = data->tzd;
 	struct exynos_tmu_data *devnode;
 
-	thermal_zone_of_sensor_unregister(&pdev->dev, tzd);
+	/* zone is devm-registered; no explicit unregister */
 	exynos_tmu_control(pdev, false);
 
 	mutex_lock(&data->lock);
@@ -2699,7 +2725,7 @@ static ssize_t exynos_tmu_get_curr_temp_all(char *buf)
 
 	list_for_each_entry(data, &dtm_dev_list, node) {
 		if (data->id < NR_THERMAL_SENSOR_MAX) {
-			exynos_get_temp(data, &temp[data->id]);
+			exynos_get_temp(data->tzd, &temp[data->id]);
 			temp[data->id] /= 1000;
 
 			if (id_max < data->id)
