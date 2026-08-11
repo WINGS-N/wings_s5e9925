@@ -11,6 +11,7 @@
 #include <linux/sched/clock.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/task_stack.h>
+#include <linux/stacktrace.h>
 #include <linux/context_tracking.h>
 #include <linux/nmi.h>
 #include <linux/init_task.h>
@@ -230,86 +231,46 @@ static void dbg_snapshot_backtrace_stop(void)
 					DSS_OFFSET_BACKTRACE_MAGIC);
 }
 
-static int dbg_snapshot_on_accessable_stack(const struct task_struct *tsk,
-						unsigned long sp)
-{
-	struct stack_info __maybe_unused info;
+struct dss_backtrace_ctx {
+	struct pt_regs *regs;
+	void *data;
+	unsigned long pc;
+	unsigned long lr;
+	unsigned int nr;
+};
 
-	if (on_task_stack(tsk, sp, &info))
-		return true;
-	if (tsk != current || preemptible())
-		return false;
-	if (sp < UINT_MAX)
-		return false;
+static bool dbg_snapshot_backtrace_entry(void *cookie, unsigned long addr)
+{
+	struct dss_backtrace_ctx *ctx = cookie;
+
+	switch (ctx->nr++) {
+	case 0:
+		/* deepest frame: what the old code called pc */
+		ctx->pc = addr;
+		break;
+	case 1:
+		/* its caller: what the old code called lr */
+		ctx->lr = addr;
+		dbg_snapshot_backtrace_start(ctx->pc, ctx->lr,
+					     ctx->regs, ctx->data);
+		dbg_snapshot_backtrace_log(ctx->pc);
+		dbg_snapshot_backtrace_log(ctx->lr);
+		break;
+	default:
+		dbg_snapshot_backtrace_log(addr);
+		break;
+	}
 
 	return true;
 }
 
-static int dbg_snapshot_unwind_frame(struct task_struct *tsk,
-					struct stackframe *frame)
-{
-	unsigned long fp = frame->fp;
-
-	if (fp & 0xf)
-		return -EINVAL;
-
-	if (!is_vmalloc_addr((const void *)fp) && !virt_addr_valid(fp))
-		return -EINVAL;
-
-	if (!tsk)
-		tsk = current;
-
-	if (!dbg_snapshot_on_accessable_stack(tsk, fp))
-		return -EINVAL;
-
-	if (fp == frame->prev_fp)
-		return -EINVAL;
-
-	/*
-	 * Many stack exception processing is missing. Exception may occur
-	 * during processing, but try only once to prevent recursive error.
-	 */
-
-	/*
-	 * Record this frame record's values and location. The prev_fp and
-	 * prev_type are only meaningful to the next unwind_frame() invocation.
-	 */
-	frame->fp = READ_ONCE_NOCHECK(*(unsigned long *)(fp));
-	frame->pc = READ_ONCE_NOCHECK(*(unsigned long *)(fp + 8));
-	frame->prev_fp = fp;
-
-	/*
-	 * Frames created upon entry from EL0 have NULL FP and PC values, so
-	 * don't bother reporting these. Frames created by __noreturn functions
-	 * might have a valid FP even if PC is bogus, so only terminate where
-	 * both are NULL.
-	 */
-	if (!frame->fp && !frame->pc)
-		return -EINVAL;
-
-	return 0;
-}
-
-#define MAX_UNWINDING_LOOP 256
-#define reset_unwinding_loop_cnt(cnt) do { cnt = 0; } while(0)
-#define check_over_max_unwidning_loop_cnt(cnt) (++cnt > MAX_UNWINDING_LOOP)
-
 void dbg_snapshot_dump_backtrace(struct pt_regs *regs,
 				struct task_struct *tsk, void *data)
 {
-	struct stackframe frame;
-	int skip = 0;
-	unsigned long pc = 0;
-	unsigned long lr = 0;
-	int unwind_loop_cnt;
+	struct dss_backtrace_ctx ctx = { .regs = regs, .data = data };
 
-	if (regs) {
-		if (user_mode(regs))
-			return;
-		skip = 1;
-	} else {
+	if (!regs || user_mode(regs))
 		return;
-	}
 
 	if (!tsk)
 		tsk = current;
@@ -317,67 +278,22 @@ void dbg_snapshot_dump_backtrace(struct pt_regs *regs,
 	if (!try_get_task_stack(tsk))
 		return;
 
-	if (tsk == current) {
-		start_backtrace(&frame,
-				(unsigned long)__builtin_frame_address(0),
-				(unsigned long)dbg_snapshot_dump_backtrace);
-	} else {
-		/*
-		 * task blocked in __switch_to
-		 */
-		start_backtrace(&frame,
-				thread_saved_fp(tsk),
-				thread_saved_pc(tsk));
-	}
+	arch_stack_walk(dbg_snapshot_backtrace_entry, &ctx, tsk, regs);
 
-	reset_unwinding_loop_cnt(unwind_loop_cnt);
-	do {
-		if (!skip) {
-			pc = (unsigned long)frame.pc;
-		} else if (frame.fp == regs->regs[29]) {
-			skip = 0;
-			pc = (unsigned long)regs->pc;
-		}
-	} while (!pc && !dbg_snapshot_unwind_frame(tsk, &frame) &&
-		!check_over_max_unwidning_loop_cnt(unwind_loop_cnt));
-
-	reset_unwinding_loop_cnt(unwind_loop_cnt);
-	while (!lr && !dbg_snapshot_unwind_frame(tsk, &frame)) {
-		if (check_over_max_unwidning_loop_cnt(unwind_loop_cnt))
-			break;
-		if (!skip) {
-			lr = (unsigned long)frame.pc;
-		} else if (frame.fp == regs->regs[29]) {
-			skip = 0;
-			lr = (unsigned long)regs->pc;
-		}
-	}
-
-	dbg_snapshot_backtrace_start(pc, lr, regs, data);
-	dbg_snapshot_backtrace_log(pc);
-	dbg_snapshot_backtrace_log(lr);
-
-	reset_unwinding_loop_cnt(unwind_loop_cnt);
-	while (!dbg_snapshot_unwind_frame(tsk, &frame)) {
-		if (check_over_max_unwidning_loop_cnt(unwind_loop_cnt))
-			break;
-		/* skip until specified stack frame */
-		if (!skip) {
-			dbg_snapshot_backtrace_log((unsigned long)frame.pc);
-		} else if (frame.fp == regs->regs[29]) {
-			skip = 0;
-			/*
-			 * Mostly, this is the case where this function is
-			 * called in panic/abort. As exception handler's
-			 * stack frame does not contain the corresponding pc
-			 * at which an exception has taken place, use regs->pc
-			 * instead.
-			 */
-			dbg_snapshot_backtrace_log((unsigned long)regs->pc);
-		}
+	/*
+	 * With fewer than two frames the callback never reached the case that
+	 * opens the record, so open it here rather than leave the log without
+	 * a header.
+	 */
+	if (ctx.nr == 1) {
+		dbg_snapshot_backtrace_start(ctx.pc, 0, regs, data);
+		dbg_snapshot_backtrace_log(ctx.pc);
+	} else if (ctx.nr == 0) {
+		dbg_snapshot_backtrace_start(regs->pc, 0, regs, data);
 	}
 
 	dbg_snapshot_backtrace_stop();
+	put_task_stack(tsk);
 }
 
 static void dbg_snapshot_backtrace(struct pt_regs *regs, void *data)
@@ -597,9 +513,10 @@ int dbg_snapshot_kick_watchdog(void)
 }
 EXPORT_SYMBOL_GPL(dbg_snapshot_kick_watchdog);
 
-#define task_contributes_to_load(task)  ((task->state & TASK_UNINTERRUPTIBLE) != 0 && \
-		(task->flags & PF_FROZEN) == 0 && \
-		(task->state & TASK_NOLOAD) == 0)
+#define task_contributes_to_load(task)  \
+	((READ_ONCE((task)->__state) & TASK_UNINTERRUPTIBLE) != 0 && \
+		((task)->flags & PF_FROZEN) == 0 && \
+		(READ_ONCE((task)->__state) & TASK_NOLOAD) == 0)
 
 static unsigned long dbg_snapshot_get_wchan(struct task_struct *p)
 {
@@ -626,7 +543,7 @@ static void dbg_snapshot_dump_one_task_info(struct task_struct *tsk, bool is_mai
 	if ((tsk == NULL) || !try_get_task_stack(tsk))
 		return;
 
-	state = tsk->state | tsk->exit_state;
+	state = READ_ONCE(tsk->__state) | tsk->exit_state;
 	pc = KSTK_EIP(tsk);
 	while (state) {
 		idx++;
@@ -644,14 +561,16 @@ static void dbg_snapshot_dump_one_task_info(struct task_struct *tsk, bool is_mai
 
 	pr_info("%8d %16llu %16llu %16llu %c(%4ld) %1d %16zx %16zx %c %16s [%s]\n",
 		tsk->pid, tsk->utime, tsk->stime,
-		tsk->se.exec_start, state_array[idx], tsk->state,
+		tsk->se.exec_start, state_array[idx],
+		(long)READ_ONCE(tsk->__state),
 		task_cpu(tsk), pc, (unsigned long)tsk,
 		is_main ? '*' : ' ', tsk->comm, symname);
 
-	if (tsk->on_cpu && tsk->on_rq && tsk->cpu != smp_processor_id())
+	if (tsk->on_cpu && tsk->on_rq && task_cpu(tsk) != smp_processor_id())
 		return;
 
-	if (tsk->state == TASK_RUNNING || tsk->state == TASK_WAKING ||
+	if (READ_ONCE(tsk->__state) == TASK_RUNNING ||
+			READ_ONCE(tsk->__state) == TASK_WAKING ||
 			task_contributes_to_load(tsk)) {
 		atomic_notifier_call_chain(&dump_task_notifier_list, 0,	(void *)tsk);
 		dump_backtrace(NULL, tsk, KERN_DEFAULT);
