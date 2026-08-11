@@ -7,6 +7,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/of_platform.h>
@@ -1719,7 +1720,7 @@ static ssize_t show_hfreq_rate(struct device *dev,
 	struct exynos_sci_data *data = platform_get_drvdata(pdev);
 	ssize_t count = 0;
 
-	count += snprintf(buf + count, PAGE_SIZE, "hfreq_rate: %d %\n",
+	count += snprintf(buf + count, PAGE_SIZE, "hfreq_rate: %d %%\n",
 			data->gov_data->hfreq_rate);
 
 	return count;
@@ -1851,7 +1852,7 @@ static ssize_t show_enabled_time(struct device *dev,
 	struct exynos_sci_data *data = platform_get_drvdata(pdev);
 	ssize_t count = 0;
 
-	count += snprintf(buf + count, PAGE_SIZE, "enabled_time = %lu\n",
+	count += snprintf(buf + count, PAGE_SIZE, "enabled_time = %llu\n",
 			data->gov_data->enabled_time);
 
 	return count;

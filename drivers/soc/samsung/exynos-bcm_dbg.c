@@ -8,6 +8,7 @@
  */
 
 
+#include <linux/panic_notifier.h>
 #include "exynos-bcm_dbg.h"
 
 
