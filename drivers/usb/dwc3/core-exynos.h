@@ -23,7 +23,9 @@
 
 /* LINK Registers */
 #define DWC3_LSKIPFREQ		0xd020
+#ifndef DWC3_LLUCTL   /* ACK 6.1 defines this in dwc3/core.h */
 #define DWC3_LLUCTL		0xd024
+#endif
 
 /* Bit fields */
 /* Link Register - LLUCTL */
@@ -63,10 +65,14 @@
 #define DWC3_GRXTHRCFG_USBMAXRXBURSTSIZE_SHIFT	19
 #define DWC3_GRXTHRCFG_USBMAXRXBURSTSIZE(n)	((n) << 19)
 
+#ifndef DWC3_GCTL_PWRDNSCALE_MASK   /* ACK 6.1 defines this in dwc3/core.h */
 #define DWC3_GCTL_PWRDNSCALE_MASK      DWC3_GCTL_PWRDNSCALE(0x1fff)
+#endif
 
 #define DWC3_GUCTL_REFCLKPER(n)                ((n) << 22)
+#ifndef DWC3_GUCTL_REFCLKPER_MASK   /* ACK 6.1 defines this in dwc3/core.h */
 #define DWC3_GUCTL_REFCLKPER_MASK      DWC3_GUCTL_REFCLKPER(0x3FF)
+#endif
 #define DWC3_GUCTL_USBHSTINAUTORETRYEN	(1 << 14)
 #define DWC3_GUCTL_SPRSCTRLTRANSEN	(1 << 17)
 
@@ -80,14 +86,18 @@
 #define DWC3_GFLADJ_REFCLK_240MHZ_DECR_MASK	DWC3_GFLADJ_REFCLK_240MHZ_DECR(0x7F)
 #define DWC3_GFLADJ_REFCLK_LPM_SEL		BIT(23)
 #define DWC3_GFLADJ_REFCLK_FLADJ(n)		((n) << 8)
+#ifndef DWC3_GFLADJ_REFCLK_FLADJ_MASK   /* ACK 6.1 defines this in dwc3/core.h */
 #define DWC3_GFLADJ_REFCLK_FLADJ_MASK		DWC3_GFLADJ_REFCLK_FLADJ(0x3FFF)
+#endif
 
 #define DWC3_GFLADJ_REFCLK_240MHZDECR_PLS1	BIT(31)
 #define DWC3_GFLADJ_REFCLK_240MHZ_DECR(n)	((n) << 24)
 #define DWC3_GFLADJ_REFCLK_240MHZ_DECR_MASK	DWC3_GFLADJ_REFCLK_240MHZ_DECR(0x7F)
 #define DWC3_GFLADJ_REFCLK_LPM_SEL		BIT(23)
 #define DWC3_GFLADJ_REFCLK_FLADJ(n)		((n) << 8)
+#ifndef DWC3_GFLADJ_REFCLK_FLADJ_MASK   /* ACK 6.1 defines this in dwc3/core.h */
 #define DWC3_GFLADJ_REFCLK_FLADJ_MASK		DWC3_GFLADJ_REFCLK_FLADJ(0x3FFF)
+#endif
 
 /* Global User Control Register */
 #define DWC3_GUCTL_REFCLKPER(n)		((n) << 22)

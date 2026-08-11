@@ -70,7 +70,7 @@ void usb_tpmon_check_tp(void *data, struct dwc3_request *req)
 
 	val /= SZ_1M; /* Change to MB */
 
-	pr_info("throughput %d(%d) MB/sec\n", val, val * 8);
+	pr_info("throughput %llu(%llu) MB/sec\n", val, val * 8);
 
 	if (val >= 40) { /* 1Gb */
 		queue_work(tpmon.tpmon_wq, &tpmon.tpmon_work);

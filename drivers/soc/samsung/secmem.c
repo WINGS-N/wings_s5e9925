@@ -479,4 +479,9 @@ module_exit(secmem_exit);
 
 MODULE_DESCRIPTION("Exynos Secure memory support driver");
 MODULE_AUTHOR("<jt1217.kim@samsung.com>");
+/*
+ * dma_buf_* moved into the DMA_BUF symbol namespace; a module that uses
+ * them has to import it explicitly.
+ */
+MODULE_IMPORT_NS(DMA_BUF);
 MODULE_LICENSE("GPL");

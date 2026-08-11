@@ -292,7 +292,7 @@ err:
 	return ret;
 }
 
-static int s2mpm07_i2c_remove(struct i2c_client *i2c)
+static void s2mpm07_i2c_remove(struct i2c_client *i2c)
 {
 	struct s2mpm07_dev *s2mpm07 = i2c_get_clientdata(i2c);
 
@@ -302,7 +302,7 @@ static int s2mpm07_i2c_remove(struct i2c_client *i2c)
 	//s2mpm07_irq_exit(s2mpm07);
 	mutex_destroy(&s2mpm07->i2c_lock);
 
-	return 0;
+	return;
 }
 
 static const struct i2c_device_id s2mpm07_i2c_id[] = {

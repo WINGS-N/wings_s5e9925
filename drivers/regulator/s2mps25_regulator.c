@@ -1394,7 +1394,7 @@ static int dcxo_power_off_seq_wa(void)
 }
 #endif
 
-static int s2mps25_power_off_seq_wa(void)
+static __maybe_unused int s2mps25_power_off_seq_wa(void)
 {
 	int ret = 0;
 

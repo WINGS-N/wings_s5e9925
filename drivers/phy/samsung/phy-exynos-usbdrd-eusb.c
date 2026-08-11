@@ -1436,6 +1436,7 @@ static int exynos_usbdrd_get_iptype(struct exynos_usbdrd_phy *phy_drd)
 	case TYPE_USB2HOST:
 		phy_drd->ip_type = TYPE_USB2HOST;
 		dev_info(dev, "It is TYPE USB2HOST");
+		break;
 	default:
 		break;
 	}

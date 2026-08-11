@@ -25,7 +25,9 @@
 /* LINK Registers */
 #define DWC3_LU3LFPSRXTIM	0xd010
 #define DWC3_LSKIPFREQ		0xd020
+#ifndef DWC3_LLUCTL   /* ACK 6.1 defines this in dwc3/core.h */
 #define DWC3_LLUCTL		0xd024
+#endif
 #define DWC3_BU31RHBDBG		0xd800
 
 /* Link Register - LLUCTL */

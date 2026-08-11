@@ -402,7 +402,7 @@ void usb_power_notify_control(int owner, int on)
 	}
 
 	if (dwc->maximum_speed == USB_SPEED_HIGH) {
-		dev_info(dev, "%s, Ignore USB3.0 phy control.\n");
+		dev_info(dev, "%s, Ignore USB3.0 phy control.\n", __func__);
 		return;
 	}
 
@@ -473,7 +473,7 @@ static int dwc3_otg_start_host(struct otg_fsm *fsm, int on)
 	struct device	*dev = dotg->dwc->dev;
 	struct dwc3_exynos *exynos = dotg->exynos;
 	struct device	*exynos_dev = exynos->dev;
-	int ret = 0, i;
+	int ret = 0;
 	int ret1 = -1;
 	int wait_counter = 0;
 
@@ -510,7 +510,8 @@ static int dwc3_otg_start_host(struct otg_fsm *fsm, int on)
 		//-------------------//
 		exynos_usbdrd_cdp_set(dwc->usb2_generic_phy, 1);
 #endif
-		pr_info("exynos RPM Usage Count: %d\n", exynos->dev->power.usage_count);
+		pr_info("exynos RPM Usage Count: %d\n",
+			atomic_read(&exynos->dev->power.usage_count));
 		wait_counter = 0;
 		if (dotg->dwc3_suspended != USB_NORMAL) {
 			while (!pm_runtime_suspended(exynos->dev)) {
@@ -651,7 +652,7 @@ static void retry_configuration(struct timer_list *t)
 	}
 
 	if (!exynos->dwc->gadget_driver) {
-		pr_info("%s: Postpone retry configuration(gadget_driver is NULL)");
+		pr_info("%s: Postpone retry configuration(gadget_driver is NULL)\n", __func__);
 		mod_timer(&exynos->usb_connect_timer,
 				jiffies + CHG_CONNECTED_DELAY_TIME);
 		return;
@@ -763,7 +764,8 @@ static int dwc3_otg_start_gadget(struct otg_fsm *fsm, int on)
 			}
 		}
 
-		pr_info("exynos RPM Usage Count: %d\n", exynos->dev->power.usage_count);
+		pr_info("exynos RPM Usage Count: %d\n",
+			atomic_read(&exynos->dev->power.usage_count));
 		wait_counter = 0;
 		if (dotg->dwc3_suspended != USB_NORMAL) {
 			while (!pm_runtime_suspended(exynos->dev)) {
@@ -779,12 +781,12 @@ static int dwc3_otg_start_gadget(struct otg_fsm *fsm, int on)
 
 		ret = pm_runtime_get_sync(exynos_dev);
 		if (ret < 0) {
-			dev_err(dwc->dev, "%s: failed to initialize exynos : ret\n",
+			dev_err(dwc->dev, "%s: failed to initialize exynos : %d\n",
 					__func__, ret);
 		}
 		ret = pm_runtime_get_sync(dev);
 		if (ret < 0) {
-			dev_err(dwc->dev, "%s: failed to initialize core : ret\n",
+			dev_err(dwc->dev, "%s: failed to initialize core : %d\n",
 					__func__, ret);
 		}
 
@@ -1354,7 +1356,7 @@ static int usb_reboot_noti(struct notifier_block *nb, unsigned long event, void 
 	struct otg_fsm  *fsm = &dotg->fsm;
 	int ret = 0;
 
-	dev_info(dwc->dev, "%s, event = %d\n", __func__, event);
+	dev_info(dwc->dev, "%s, event = %lu\n", __func__, event);
 
 	switch (event) {
 	case SYS_RESTART:

@@ -119,7 +119,7 @@ enum s2mps26_adc_ch {
 	ADC_CH7,
 };
 
-static const uint8_t adc_channel_reg[] = {
+static const __maybe_unused uint8_t adc_channel_reg[] = {
 	[ADC_CH0] = ADC0_ACC0,
 	[ADC_CH1] = ADC1_ACC0,
 	[ADC_CH2] = ADC2_ACC0,

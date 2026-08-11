@@ -589,7 +589,7 @@ static struct of_device_id s2mpb03_i2c_dt_ids[] = {
 };
 #endif /* CONFIG_OF */
 
-static int s2mpb03_pmic_remove(struct i2c_client *i2c)
+static void s2mpb03_pmic_remove(struct i2c_client *i2c)
 {
 #if IS_ENABLED(CONFIG_DRV_SAMSUNG_PMIC)
 	struct s2mpb03_data *info = i2c_get_clientdata(i2c);
@@ -605,7 +605,7 @@ static int s2mpb03_pmic_remove(struct i2c_client *i2c)
 #else
 	dev_info(&i2c->dev, "%s\n", __func__);
 #endif
-	return 0;
+	return;
 }
 
 #if IS_ENABLED(CONFIG_OF)
