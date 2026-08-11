@@ -21,7 +21,8 @@
  * tracepoint of Android vendor hook                                          *
  ******************************************************************************/
 static void cpif_hook_do_wake_up_sync(void *data,
-		struct wait_queue_head *wq_head, int *done)
+		struct wait_queue_head *wq_head, int *done,
+		struct sock *sk)
 {
 #ifdef WF_ANDROID_VENDOR
 	*done = 1;

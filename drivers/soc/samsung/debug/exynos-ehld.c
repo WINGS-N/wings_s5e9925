@@ -12,6 +12,7 @@
  * published by the Free Software Foundation.
  */
 
+#include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -183,7 +184,7 @@ static void ehld_event_update(int cpu)
 		DBG_LOCK(ctrl->dbg_base + PMU_OFFSET);
 	}
 
-	ehld_info(0, "%s: cpu%d: time:%llu, instret:0x%llx, instrun:0x%llx, pmpcsr:%x, c2:%ld\n",
+	ehld_info(0, "%s: cpu%d: time:%llu, instret:0x%llx, instrun:0x%llx, pmpcsr:%llx, c2:%d\n",
 			__func__, cpu,
 			data->time[count],
 			data->instret[count],
@@ -475,7 +476,7 @@ static int ehld_init_dt_parse(struct device_node *np)
 
 	ehld_ctrl = alloc_percpu(struct ehld_ctrl);
 	if (!ehld_ctrl) {
-		ehld_err(1, "ehld: alloc_percpu is failed\n", cpu);
+		ehld_err(1, "ehld: alloc_percpu is failed\n");
 		return -ENOMEM;
 	}
 

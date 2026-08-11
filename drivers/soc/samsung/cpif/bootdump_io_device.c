@@ -107,7 +107,7 @@ static unsigned int bootdump_poll(struct file *filp, struct poll_table_struct *w
 			else /* wq is waken up without rx, return for wait */
 				return 0;
 		}
-		/* fall through, if sim_state has been changed */
+		fallthrough;  /* if sim_state has been changed */
 	case STATE_CRASH_EXIT:
 	case STATE_CRASH_RESET:
 	case STATE_NV_REBUILDING:
@@ -146,7 +146,7 @@ static unsigned int bootdump_poll(struct file *filp, struct poll_table_struct *w
 	case STATE_OFFLINE:
 		if (ld->protocol == PROTOCOL_SIT)
 			return POLLHUP;
-		/* fall through */
+		fallthrough;
 	default:
 		break;
 	}

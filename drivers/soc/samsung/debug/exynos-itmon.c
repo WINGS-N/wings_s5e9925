@@ -305,7 +305,7 @@ static void itmon_enable_nodepolicy(struct itmon_dev *itmon,
 
 	if (group->pd_support && !group->pd_status) {
 		dev_err(g_itmon->dev, "%s group - %s node NOT pd on\n",
-			group, node);
+			group->name, node->name);
 	}
 
 	if (policy->chk_errrpt)
@@ -368,7 +368,7 @@ int itmon_enable_by_name(const char *name, bool enabled)
 
 	if (group->pd_support && !group->pd_status) {
 		dev_err(g_itmon->dev, "%s group - %s node NOT pd on\n",
-			group, node);
+			group->name, node->name);
 		return -EIO;
 	}
 
@@ -832,7 +832,7 @@ static void itmon_report_timeout(struct itmon_dev *itmon,
 			master = itmon_get_masterinfo(itmon, port->port_name, user);
 
 		if (pdata->big_bus)
-			pr_err("> %03d|%16s|%16s|%5u|%5x|%06x|%6s|%4u|%4s|%016zx|%08x|%08x|%08x|%08x|%08x|%08x\n",
+			pr_err("> %03d|%16s|%16s|%5u|%5x|%06x|%6s|%4llu|%4s|%016zx|%08x|%08x|%08x|%08x|%08x|%08x\n",
 				i, port ? port->port_name : NO_NAME,
 				master ? master->master_name : NO_NAME,
 				valid, timeout, id, domain ? "SHARE" : "NSHARE",
@@ -840,7 +840,7 @@ static void itmon_report_timeout(struct itmon_dev *itmon,
 				axprot & BIT(1) ? "NSEC" : "SEC",
 				addr, payload0, payload1, payload2, payload3, payload4, payload5);
 		else
-			pr_err("> %03d|%16s|%16s|%5u|%5x|%06x|%6s|%4u|%4s|%016zx|%08x|%08x|%08x|%08x\n",
+			pr_err("> %03d|%16s|%16s|%5u|%5x|%06x|%6s|%4llu|%4s|%016zx|%08x|%08x|%08x|%08x\n",
 				i, port ? port->port_name : NO_NAME,
 				master ? master->master_name : NO_NAME,
 				valid, timeout, id, domain ? "SHARE" : "NSHARE",
@@ -874,7 +874,7 @@ static void itmon_report_prt_chk_rawdata(struct itmon_dev *itmon,
 		data->prt_chk_info,
 		data->prt_chk_int_id);
 #if IS_ENABLED(CONFIG_SEC_DEBUG_EXTRA_INFO)
-	snprintf(temp_buf, SZ_128, "%s/ %s/ 0x%08X/ %s/ 0x%08X, 0x%08X, 0x%08X, 0x%08X",
+	snprintf(temp_buf, SZ_128, "%s/ %s/ 0x%08llX/ %s/ 0x%08X, 0x%08X, 0x%08X, 0x%08X",
 		"Protocol Error", node->name, node->phy_regs,
 		itmon_node_string[node->type],
 		data->dbg_mo_cnt,
@@ -946,7 +946,7 @@ static void itmon_report_traceinfo(struct itmon_dev *itmon,
 
 #if IS_ENABLED(CONFIG_SEC_DEBUG_EXTRA_INFO)
 	if (acon) {
-		snprintf(temp_buf, SZ_128, "%s %s/ %s/ 0x%zx %s/ %s/ %s",
+		snprintf(temp_buf, SZ_128, "%s %s/ %s/ 0x%llx %s/ %s/ %s",
 			info->port, info->master ? info->master : "",
 			info->dest ? info->dest : NO_NAME,
 			info->target_addr,
@@ -960,7 +960,7 @@ static void itmon_report_traceinfo(struct itmon_dev *itmon,
 	pr_auto_on(acon, ASL3,
 		"\n-----------------------------------------"
 		"-----------------------------------------\n"
-		"\t\t> Size           : %u bytes x %u burst => %u bytes\n"
+		"\t\t> Size           : %llu bytes x %u burst => %llu bytes\n"
 		"\t\t> Burst Type     : %u (0:FIXED, 1:INCR, 2:WRAP)\n"
 		"\t\t> Level          : %s\n"
 		"\t\t> Protection     : %s\n"
@@ -973,7 +973,7 @@ static void itmon_report_traceinfo(struct itmon_dev *itmon,
 		itmon_pathtype[info->path_type]);
 
 	if (acon) {
-		dbg_snapshot_set_str_offset(OFFSET_DSS_CUSTOM, SZ_128, "%s %s/ %s/ 0x%zx %s/ %s/ %s",
+		dbg_snapshot_set_str_offset(OFFSET_DSS_CUSTOM, SZ_128, "%s %s/ %s/ 0x%llx %s/ %s/ %s",
 			info->port, info->master ? info->master : "",
 			info->dest ? info->dest : NO_NAME,
 			info->target_addr,
@@ -1262,13 +1262,13 @@ static void itmon_collect_errnode(struct itmon_dev *itmon,
 	switch (offset) {
 	case OFFSET_REQ_R:
 		read = TRANS_TYPE_READ;
-		/* fall down */
+		fallthrough;
 	case OFFSET_REQ_W:
 		/* Only S-Node is able to make log to registers */
 		break;
 	case OFFSET_RESP_R:
 		read = TRANS_TYPE_READ;
-		/* fall down */
+		fallthrough;
 	case OFFSET_RESP_W:
 		/* Only NOT S-Node is able to make log to registers */
 		break;
@@ -1771,8 +1771,8 @@ static int itmon_load_keepdata(struct itmon_dev *itmon)
 	vaddr = vmap(pages, page_size, flags, prot);
 	kfree(pages);
 	if (!vaddr) {
-		dev_err(dev, "paddr:%x page_size:%x failed to vmap\n",
-				rmem->base, page_size);
+		dev_err(dev, "paddr:%pa size:%pa failed to vmap\n",
+				&rmem->base, &rmem->size);
 		return -ENOMEM;
 	}
 
@@ -1783,8 +1783,8 @@ static int itmon_load_keepdata(struct itmon_dev *itmon)
 		return -EFAULT;
 	}
 
-	dev_info(dev, "reserved - base: 0x%x, magic: 0x%x, rpathinfo: 0x%x,"
-		      "masterinfo: 0x%x, nodegroup: 0x%x\n",
+	dev_info(dev, "reserved - base: 0x%llx, magic: 0x%x, rpathinfo: 0x%llx,"
+		      "masterinfo: 0x%llx, nodegroup: 0x%llx\n",
 			(u64)kdata->base,
 			kdata->magic,
 			kdata->mem_rpathinfo,

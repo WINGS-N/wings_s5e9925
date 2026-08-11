@@ -452,7 +452,7 @@ static int adv_tracer_ipc_channel_probe(void)
 	ret = adv_tracer_ipc_channel_init(EAT_FRM_CHANNEL, SR(16), 4,
 			adv_tracer_ipc_callback, FRAMEWORK_NAME);
 	if (ret) {
-		dev_err(exynos_ati->dev, "failed to register framework channel\n", ret);
+		dev_err(exynos_ati->dev, "failed to register framework channel (%d)\n", ret);
 		return ret;
 	}
 

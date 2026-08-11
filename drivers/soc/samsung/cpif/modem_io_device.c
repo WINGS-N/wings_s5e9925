@@ -540,10 +540,11 @@ static int rx_multi_pdp(struct sk_buff *skb)
 			mif_err_limited("%s: %s<-%s: ERR! netif_receive_skb\n",
 					ld->name, iod->name, iod->mc->name);
 	} else {
+		/*
+		 * GRO_DROP was removed in 5.12: napi_gro_receive() no longer
+		 * reports a drop this way, so there is nothing left to check.
+		 */
 		ret = napi_gro_receive(napi, skb);
-		if (ret == GRO_DROP)
-			mif_err_limited("%s: %s<-%s: ERR! napi_gro_receive\n",
-					ld->name, iod->name, iod->mc->name);
 	}
 	return len;
 }
