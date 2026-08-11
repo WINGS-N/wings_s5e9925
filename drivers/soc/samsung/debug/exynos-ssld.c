@@ -211,7 +211,7 @@ static void s2r_lockup_detector_handler(struct timer_list *t)
 		pr_emerg("Suspend/Resume hang between %s and %s\n",
 					desc->s2r_stage_name[desc->s2r_stage],
 					desc->s2r_stage_name[desc->s2r_stage + 1]);
-		pr_emerg("curr jiffies(%lu) pm_prepare_jiffies (%lu) expires jiffies(%lu)\n",
+		pr_emerg("curr jiffies(%lu) pm_prepare_jiffies (%llu) expires jiffies(%lu)\n",
 					jiffies, desc->pm_prepare_jiffies, t->expires);
 		pr_emerg("Suspend/Resume hang detected\n");
 		print_log_to_buffer(desc, "SSLD:");
