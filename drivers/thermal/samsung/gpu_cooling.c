@@ -30,12 +30,9 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/thermal_exynos_gpu.h>
 
-#include <soc/samsung/exynos/debug-snapshot.h>
-
 #include <soc/samsung/ect_parser.h>
 #include "exynos_tmu.h"
 #include "../thermal_core.h"
-#include "exynos_acpm_tmu.h"
 
 /**
  * struct power_table - frequency to power conversion
@@ -48,9 +45,6 @@
 struct power_table {
 	u32 frequency;
 	u32 power;
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-	u32 volt_mv;
-#endif
 };
 
 /**
@@ -80,7 +74,6 @@ struct gpufreq_cooling_device {
 	unsigned int var_volt_size;
 	unsigned int var_temp_size;
 	struct thermal_zone_device *tz;
-	bool is_power_actor;
 };
 
 static DEFINE_IDR(gpufreq_idr);
@@ -90,75 +83,6 @@ static BLOCKING_NOTIFIER_HEAD(gpu_notifier);
 static unsigned int gpufreq_cdev_count;
 
 struct cpufreq_frequency_table *gpu_freq_table;
-
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-static void
-exynos_gpufreq_cdev_register(struct gpufreq_cooling_device *gpufreq_cdev)
-{
-	int id, i, j, size, var;
-	int num_level;
-	struct thermal_instance *instance;
-	unsigned long freq;
-	struct power_table *power_table = gpufreq_cdev->dyn_power_table;
-
-	id = gpufreq_cdev->id;
-
-	exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_ID, 0,
-			gpufreq_cdev->cool_dev->id);
-	exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_TZ_ID, 0,
-			gpufreq_cdev->tz->id);
-
-	num_level = gpu_dvfs_get_step();
-	if (num_level == 0) {
-		pr_err("Faile to get gpu_dvfs_get_step()\n");
-		return;
-	}
-	exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_NUM_LEVEL, 0, num_level);
-
-	for (i = 0; i < num_level; i++) {
-		freq = gpu_freq_table[i].frequency;
-		exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_FREQ, i, freq);
-	}
-
-	exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_POWER_ACTOR, 0,
-			gpufreq_cdev->is_power_actor);
-
-	if (gpufreq_cdev->is_power_actor) {
-		exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_DYN_PWRTABLE_ENTRIES, 0,
-				gpufreq_cdev->dyn_power_table_entries);
-		for (i = 0; i < gpufreq_cdev->dyn_power_table_entries; i++) {
-			exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_DYN_FREQ, i,
-					power_table[i].frequency);
-			exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_DYN_VOLT, i,
-					power_table[i].volt_mv);
-			exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_DYN_POWER, i,
-					power_table[i].power);
-		}
-
-		exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_VAR_VOLT_SIZE, 0,
-				gpufreq_cdev->var_volt_size);
-		exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_VAR_TEMP_SIZE, 0,
-				gpufreq_cdev->var_temp_size);
-
-		size = gpufreq_cdev->var_temp_size;
-		for (i = 0; i < gpufreq_cdev->var_volt_size; i++) {
-			for (j = 0; j < gpufreq_cdev->var_temp_size; j++) {
-				var = gpufreq_cdev->var_table[i * size + j];
-				exynos_acpm_tmu_set_gpufreq_cdev(id, GPU_CDEV_VAR_TABLE,
-						i * size + j, var);
-			}
-		}
-	}
-
-	size = of_thermal_get_ntrips(gpufreq_cdev->tz);
-	for (i = 0; i < size; i++) {
-		instance = get_thermal_instance(gpufreq_cdev->tz,
-				gpufreq_cdev->cool_dev, i);
-		if (instance)
-			exynos_thermal_instance_update(instance);
-	}
-}
-#endif
 
 /**
  * get_idr - function to get a unique id.
@@ -182,6 +106,18 @@ static int get_idr(struct idr *idr, int *id)
 	*id = ret;
 
 	return 0;
+}
+
+/**
+ * release_idr - function to free the unique id.
+ * @idr: struct idr * handle used for creating the id.
+ * @id: int value representing the unique id.
+ */
+static void release_idr(struct idr *idr, int id)
+{
+	mutex_lock(&cooling_gpu_lock);
+	idr_remove(idr, id);
+	mutex_unlock(&cooling_gpu_lock);
 }
 
 /* Below code defines functions to be used for gpufreq as cooling device */
@@ -312,14 +248,14 @@ EXPORT_SYMBOL_GPL(gpufreq_cooling_get_level);
  * Return: The matched cooling level on success or THERMAL_CFREQ_INVALID
  * otherwise.
  */
-int gpufreq_cooling_get_freq(unsigned int gpu, unsigned long level)
+u32 gpufreq_cooling_get_freq(unsigned int gpu, unsigned long level)
 {
 	unsigned int val = 0;
 
 	if (get_property(gpu, level, &val, GET_FREQ))
 		return THERMAL_CFREQ_INVALID;
 
-	return (int)val;
+	return val;
 }
 EXPORT_SYMBOL_GPL(gpufreq_cooling_get_freq);
 
@@ -376,9 +312,6 @@ static int build_dyn_power_table(struct gpufreq_cooling_device *gpufreq_cdev,
 
 		/* power is stored in mW */
 		power_table[i].power = power;
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-		power_table[i].volt_mv = voltage_mv;
-#endif
 		cnt++;
 	}
 
@@ -388,8 +321,6 @@ static int build_dyn_power_table(struct gpufreq_cooling_device *gpufreq_cdev,
 	return 0;
 }
 
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-#else
 static int lookup_static_power(struct gpufreq_cooling_device *gpufreq_cdev,
 		unsigned long voltage, int temperature, u32 *power)
 {
@@ -509,7 +440,7 @@ static u32 get_dynamic_power(struct gpufreq_cooling_device *gpufreq_cdev,
 	raw_gpu_power = gpu_freq_to_power(gpufreq_cdev, freq);
 	return (raw_gpu_power * gpufreq_cdev->last_load) / 100;
 }
-#endif
+
 /**
  * gpufreq_apply_cooling - function to apply frequency clipping.
  * @gpufreq_cdev: gpufreq_cooling_device pointer containing frequency
@@ -525,7 +456,7 @@ static u32 get_dynamic_power(struct gpufreq_cooling_device *gpufreq_cdev,
 static int gpufreq_apply_cooling(struct gpufreq_cooling_device *gpufreq_cdev,
 				 unsigned long cooling_state)
 {
-	int gpu_cooling_freq = 0;
+	unsigned int gpu_cooling_freq = 0;
 
 	/* Check if the old cooling action is same as new cooling action */
 	if (gpufreq_cdev->gpufreq_state == cooling_state)
@@ -587,16 +518,10 @@ static int gpufreq_get_max_state(struct thermal_cooling_device *cdev,
 static int gpufreq_get_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long *state)
 {
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-#else
 	struct gpufreq_cooling_device *gpufreq_cdev = cdev->devdata;
-#endif
 
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-	exynos_acpm_tmu_cdev_get_cur_state(cdev->id, state);
-#else
 	*state = gpufreq_cdev->gpufreq_state;
-#endif
+
 	return 0;
 }
 
@@ -614,39 +539,10 @@ static int gpufreq_set_cur_state(struct thermal_cooling_device *cdev,
 				 unsigned long state)
 {
 	struct gpufreq_cooling_device *gpufreq_cdev = cdev->devdata;
-#if IS_ENABLED(CONFIG_EXYNOS_EA_DTM)
-	int ret;
-	//s32 pprev_temp, prev_temp, cur_temp;
-	s64 pprev_data, prev_data, cur_data, coef;
-
-	dbg_snapshot_thermal(cdev->type, state, gpufreq_cooling_get_freq(0, state) / 1000, 0);
-
-	ret = gpufreq_apply_cooling(gpufreq_cdev, state);
-
-	if(gpufreq_cdev->tz == NULL | gpufreq_cdev->cool_dev == NULL)
-		return ret;
-
-	exynos_acpm_tmu_get_pi_params(gpufreq_cdev->tz->id, TMU_DATA_PPREV_DATA, &pprev_data);
-	exynos_acpm_tmu_get_pi_params(gpufreq_cdev->tz->id, TMU_DATA_PREV_DATA, &prev_data);
-	exynos_acpm_tmu_get_pi_params(gpufreq_cdev->tz->id, TMU_DATA_CUR_DATA, &cur_data);
-	exynos_acpm_tmu_get_pi_params(gpufreq_cdev->tz->id, TMU_DATA_CUR_COEF, &coef);
-
-	dbg_snapshot_thermal(gpufreq_cdev->cool_dev->type, pprev_data & 0xFFFFFFFF,
-			pprev_data >> 32, 1);
-	dbg_snapshot_thermal(gpufreq_cdev->cool_dev->type, prev_data & 0xFFFFFFFF,
-			prev_data >> 32, 2);
-	dbg_snapshot_thermal(gpufreq_cdev->cool_dev->type, cur_data & 0xFFFFFFFF,
-			cur_data >> 32, coef);
-	return ret;
-#else
-	dbg_snapshot_thermal(NULL, state, cdev->type, gpufreq_cooling_get_freq(0, state));
 
 	return gpufreq_apply_cooling(gpufreq_cdev, state);
-#endif
 }
 
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-#else
 /**
  * gpufreq_get_requested_power() - get the current power
  * @cdev:	&thermal_cooling_device pointer
@@ -787,13 +683,19 @@ static int gpufreq_power2state(struct thermal_cooling_device *cdev,
 	trace_thermal_exynos_power_gpu_limit(target_freq, *state, power);
 	return 0;
 }
-#endif
+
 /* Bind gpufreq callbacks to thermal cooling device ops */
 static struct thermal_cooling_device_ops gpufreq_cooling_ops = {
 	.get_max_state = gpufreq_get_max_state,
 	.get_cur_state = gpufreq_get_cur_state,
 	.set_cur_state = gpufreq_set_cur_state,
 };
+
+int exynos_gpu_add_notifier(struct notifier_block *n)
+{
+	return blocking_notifier_chain_register(&gpu_notifier, n);
+}
+EXPORT_SYMBOL_GPL(exynos_gpu_add_notifier);
 
 static struct thermal_zone_device* parse_ect_cooling_level(struct thermal_cooling_device *cdev,
 				   char *tz_name)
@@ -891,24 +793,20 @@ __gpufreq_cooling_register(struct device_node *np,
 	}
 
 	if (capacitance) {
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-#else
 		gpufreq_cooling_ops.get_requested_power =
 			gpufreq_get_requested_power;
 		gpufreq_cooling_ops.state2power = gpufreq_state2power;
 		gpufreq_cooling_ops.power2state = gpufreq_power2state;
-#endif
-		gpufreq_cdev->is_power_actor = true;
 
 		ret = build_dyn_power_table(gpufreq_cdev, capacitance);
 
 		if (ret)
-			goto err;
+			goto err_release_idr;
 
 		ret = exynos_build_static_power_table(np, &gpufreq_cdev->var_table, &gpufreq_cdev->var_volt_size,
 				&gpufreq_cdev->var_temp_size, "G3D");
 		if (ret)
-			goto err_st_pwr_tbl;
+			goto err_release_idr;
 	}
 
 	snprintf(dev_name, sizeof(dev_name), "thermal-gpufreq-%d",
@@ -920,18 +818,13 @@ __gpufreq_cooling_register(struct device_node *np,
 						      &gpufreq_cooling_ops);
 	if (IS_ERR(cool_dev)) {
 		ret = PTR_ERR(cool_dev);
-		goto err_dev_reg;
-
+		goto err_release_idr;
 	}
 
 	gpufreq_cdev->tz = parse_ect_cooling_level(cool_dev, "G3D");
 
 	gpufreq_cdev->cool_dev = cool_dev;
 	gpufreq_cdev->gpufreq_state = 0;
-
-#if IS_ENABLED(CONFIG_EXYNOS_ESCA_THERMAL)
-	exynos_gpufreq_cdev_register(gpufreq_cdev);
-#endif
 	mutex_lock(&cooling_gpu_lock);
 
 	gpufreq_cdev_count++;
@@ -940,14 +833,129 @@ __gpufreq_cooling_register(struct device_node *np,
 
 	return cool_dev;
 
-err_dev_reg:
-	kfree(gpufreq_cdev->var_table);
-err_st_pwr_tbl:
-	kfree(gpufreq_cdev->dyn_power_table);
+err_release_idr:
+	release_idr(&gpufreq_idr, gpufreq_cdev->id);
 err:
 	kfree(gpufreq_cdev);
 	return ERR_PTR(ret);
 }
+
+/**
+ * gpufreq_cooling_register - function to create gpufreq cooling device.
+ * @clip_gpus: cpumask of gpus where the frequency constraints will happen.
+ *
+ * This interface function registers the gpufreq cooling device with the name
+ * "thermal-gpufreq-%x". This api can support multiple instances of gpufreq
+ * cooling devices.
+ *
+ * Return: a valid struct thermal_cooling_device pointer on success,
+ * on failure, it returns a corresponding ERR_PTR().
+ */
+struct thermal_cooling_device *
+gpufreq_cooling_register(const struct cpumask *clip_gpus)
+{
+	return __gpufreq_cooling_register(NULL, clip_gpus, 0);
+}
+EXPORT_SYMBOL_GPL(gpufreq_cooling_register);
+
+/**
+ * of_gpufreq_cooling_register - function to create gpufreq cooling device.
+ * @np: a valid struct device_node to the cooling device device tree node
+ * @clip_gpus: cpumask of gpus where the frequency constraints will happen.
+ *
+ * This interface function registers the gpufreq cooling device with the name
+ * "thermal-gpufreq-%x". This api can support multiple instances of gpufreq
+ * cooling devices. Using this API, the gpufreq cooling device will be
+ * linked to the device tree node provided.
+ *
+ * Return: a valid struct thermal_cooling_device pointer on success,
+ * on failure, it returns a corresponding ERR_PTR().
+ */
+struct thermal_cooling_device *
+of_gpufreq_cooling_register(struct device_node *np,
+			    const struct cpumask *clip_gpus)
+{
+	if (!np)
+		return ERR_PTR(-EINVAL);
+
+	return __gpufreq_cooling_register(np, clip_gpus, 0);
+}
+EXPORT_SYMBOL_GPL(of_gpufreq_cooling_register);
+
+/**
+ * gpufreq_power_cooling_register() - create gpufreq cooling device with power extensions
+ * @clip_gpus:	gpumask of gpus where the frequency constraints will happen
+ * @capacitance:	dynamic power coefficient for these gpus
+ *
+ * This interface function registers the gpufreq cooling device with
+ * the name "thermal-gpufreq-%x".  This api can support multiple
+ * instances of gpufreq cooling devices.  Using this function, the
+ * cooling device will implement the power extensions by using a
+ * simple gpu power model.  The gpus must have registered their OPPs
+ * using the OPP library.
+ *
+ * Return: a valid struct thermal_cooling_device pointer on success,
+ * on failure, it returns a corresponding ERR_PTR().
+ */
+struct thermal_cooling_device *
+gpufreq_power_cooling_register(const struct cpumask *clip_gpus, u32 capacitance)
+{
+	return __gpufreq_cooling_register(NULL, clip_gpus, capacitance);
+}
+EXPORT_SYMBOL(gpufreq_power_cooling_register);
+
+/**
+ * of_gpufreq_power_cooling_register() - create gpufreq cooling device with power extensions
+ * @np:	a valid struct device_node to the cooling device device tree node
+ * @clip_gpus:	gpumask of gpus where the frequency constraints will happen
+ * @capacitance:	dynamic power coefficient for these gpus
+ *
+ * This interface function registers the gpufreq cooling device with
+ * the name "thermal-gpufreq-%x".  This api can support multiple
+ * instances of gpufreq cooling devices.  Using this API, the gpufreq
+ * cooling device will be linked to the device tree node provided.
+ * Using this function, the cooling device will implement the power
+ * extensions by using a simple gpu power model.  The gpus must have
+ * registered their OPPs using the OPP library.
+ *
+ * Return: a valid struct thermal_cooling_device pointer on success,
+ * on failure, it returns a corresponding ERR_PTR().
+ */
+struct thermal_cooling_device *
+of_gpufreq_power_cooling_register(struct device_node *np,
+				  const struct cpumask *clip_gpus,
+				  u32 capacitance)
+{
+	if (!np)
+		return ERR_PTR(-EINVAL);
+
+	return __gpufreq_cooling_register(np, clip_gpus, capacitance);
+}
+EXPORT_SYMBOL(of_gpufreq_power_cooling_register);
+
+/**
+ * gpufreq_cooling_unregister - function to remove gpufreq cooling device.
+ * @cdev: thermal cooling device pointer.
+ *
+ * This interface function unregisters the "thermal-gpufreq-%x" cooling device.
+ */
+void gpufreq_cooling_unregister(struct thermal_cooling_device *cdev)
+{
+	struct gpufreq_cooling_device *gpufreq_cdev;
+
+	if (!cdev)
+		return;
+
+	gpufreq_cdev = cdev->devdata;
+	mutex_lock(&cooling_gpu_lock);
+	gpufreq_cdev_count--;
+	mutex_unlock(&cooling_gpu_lock);
+
+	thermal_cooling_device_unregister(gpufreq_cdev->cool_dev);
+	release_idr(&gpufreq_idr, gpufreq_cdev->id);
+	kfree(gpufreq_cdev);
+}
+EXPORT_SYMBOL_GPL(gpufreq_cooling_unregister);
 
 /**
  * gpu_cooling_table_init - function to make GPU throttling table.

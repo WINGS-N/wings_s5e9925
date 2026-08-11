@@ -1186,4 +1186,5 @@ static void __exit dbg_snapshot_exit(void)
 module_exit(dbg_snapshot_exit);
 
 MODULE_DESCRIPTION("Debug-Snapshot");
+MODULE_IMPORT_NS(MINIDUMP);
 MODULE_LICENSE("GPL v2");

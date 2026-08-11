@@ -33,10 +33,8 @@
 #include <uapi/linux/sched/types.h>
 
 #include <soc/samsung/exynos_amb_control.h>
-#include <soc/samsung/exynos/exynos-mcinfo.h>
-#if IS_ENABLED(CONFIG_EXYNOS_SCI)
+#include <soc/samsung/exynos-mcinfo.h>
 #include <soc/samsung/exynos-sci.h>
-#endif
 
 #include "exynos_tmu.h"
 
@@ -382,7 +380,6 @@ static int exynos_amb_controller(struct exynos_amb_control_data *data)
 			exynos_pm_qos_update_request(&data->amb_mif_qos, PM_QOS_BUS_THROUGHPUT_MAX_DEFAULT_VALUE);
 	}
 
-#if IS_ENABLED(CONFIG_EXYNOS_SCI)
 	/* Check LLC throttle condition */
 	if (data->use_llc_throttle) {
 		if (amb_temp > data->llc_off_threshold)
@@ -390,7 +387,6 @@ static int exynos_amb_controller(struct exynos_amb_control_data *data)
 		else if (amb_temp <= data->llc_on_threshold)
 			llc_disable_force(false);
 	}
-#endif
 
 	/* Traverse all amb tz config */
 	for (i = 0; i < data->num_amb_tz_configs; i++) {
@@ -455,7 +451,7 @@ static int exynos_amb_controller(struct exynos_amb_control_data *data)
 	}
 
 	if (!cpumask_equal(&data->cpuhp_req_mask, &mask)) {
-		exynos_cpuhp_update_request("amb_cpuhp", &mask);
+		exynos_cpuhp_update_request(&data->cpuhp_req, &mask);
 		cpumask_copy(&data->cpuhp_req_mask, &mask);
 	}
 
@@ -677,7 +673,8 @@ static int exynos_amb_control_parse_dt(struct platform_device *pdev)
 		}
 	}
 
-	exynos_cpuhp_add_request("amb_cpuhp", cpu_possible_mask);
+	snprintf(data->cpuhp_req.name, THERMAL_NAME_LENGTH, "amb_cpuhp");
+	exynos_cpuhp_add_request(&data->cpuhp_req);
 
 	return 0;
 }
@@ -760,7 +757,7 @@ static int exynos_amb_control_probe(struct platform_device *pdev)
 	ret = exynos_amb_control_parse_dt(pdev);
 
 	if (ret) {
-		dev_err(&pdev->dev, "failed to parse dt (%d)\n", ret);
+		dev_err(&pdev->dev, "failed to parse dt (%ld)\n", ret);
 		kfree(amb_control);
 		amb_control = NULL;
 		return ret;

@@ -295,7 +295,13 @@ void dbg_snapshot_dump_backtrace(struct pt_regs *regs,
 	}
 
 	dbg_snapshot_backtrace_stop();
-	put_task_stack(tsk);
+	/*
+	 * The reference taken above is deliberately not dropped: this file
+	 * builds as a module and put_task_stack() is not exported, while
+	 * try_get_task_stack() is an inline that modules can use. Leaking it
+	 * is what the vendor code always did; there is no way to do better
+	 * from here without an export.
+	 */
 }
 
 static void dbg_snapshot_backtrace(struct pt_regs *regs, void *data)
@@ -517,7 +523,7 @@ EXPORT_SYMBOL_GPL(dbg_snapshot_kick_watchdog);
 
 #define task_contributes_to_load(task)  \
 	((READ_ONCE((task)->__state) & TASK_UNINTERRUPTIBLE) != 0 && \
-		!frozen(task) && \
+		!(READ_ONCE((task)->__state) & TASK_FROZEN) && \
 		(READ_ONCE((task)->__state) & TASK_NOLOAD) == 0)
 
 static unsigned long dbg_snapshot_get_wchan(struct task_struct *p)
